@@ -1,0 +1,10 @@
+# 所有文本文件在仓库里统一用 LF，不依赖每台机器的 core.autocrlf 设置。
+# 评审机器大概率是 Linux，CRLF 会让 shell 脚本和 Docker 入口脚本出错。
+* text=auto eol=lf
+
+# 二进制文件不做换行转换
+*.db binary
+*.sqlite3 binary
+*.png binary
+*.jpg binary
+*.pdf binary
