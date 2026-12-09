@@ -65,17 +65,59 @@ docs/
 4. **Suppression must never silently swallow a real outage**: every suppression
    rule has an expiry and a cap; suppressed counts stay visible; exceeding the
    cap escalates.
-5. **Burn rate**: multi-window (1h fast -> page, 6h slow -> ticket) with a
-   minimum-sample threshold; below the threshold, never fire.
-6. **Flapping damping**: open an incident only after M fires in N minutes;
+5. **Burn rate**: windows are configurable, not hard-coded. Each SLO declares
+   a list of windows `(window, burn_rate_threshold, severity)`. Defaults are
+   exactly two: 1h fast burn -> page, 6h slow burn -> ticket. Every window has
+   a minimum-sample threshold; below it, never fire.
+6. **Incident states: only `open -> ack -> resolved`.** No other states
+   (no `recovering`, no separate `reopened` state). If the same fingerprint
+   fires again within the reopen window after `resolved`, the incident moves
+   back to `open` and the timeline records a "reopened" entry; after that
+   window, a new incident is created.
+   **Flapping damping**: open an incident only after M fires in N minutes;
    resolve only after X minutes quiet.
 7. **Backpressure**: during a storm, aggregate by fingerprint (in-process queue +
    per-fingerprint counters). Repeated alerts only bump counters instead of
    running full correlation. Trade detail freshness for ingest availability.
 8. **Time**: use event time, with a lateness bound (e.g. 5 min); later events
    are flagged, not dropped silently.
-9. **Storage**: SQLite on purpose (zero config, reproducible). Production path
-   (Postgres + time partitioning) is documented as a limitation, not built.
+9. **Storage**: SQLite on purpose (zero config, reproducible), WAL mode.
+   All SQL lives behind a repository layer; no SQL outside it, so swapping to
+   Postgres touches one layer. Production path (Postgres + time partitioning)
+   is documented as a limitation, not built.
+10. **Normalization, lenient in / strict marking**: ingest normalizes source
+    formats (field names, severity schemes like P1-P4 vs critical/warning,
+    timestamps) into one internal schema. Parseable alerts are accepted and
+    tagged with quality flags (e.g. `clock_suspect` for future timestamps).
+    Reject only when core fields (service, fingerprint inputs) are missing,
+    and count every rejection.
+11. **Rules**: every correlation/suppression rule has `id`, `version`,
+    `priority`, and an explicit `scope` (default: a single service; global
+    rules must be marked explicitly). Incidents record the rule id + version
+    that matched. Rule changes never rewrite existing incidents.
+12. **Manual overrides win**: a manual ack/split sets `manual_lock` on the
+    incident; automatic logic may append alerts to a locked incident but must
+    not change its grouping or state.
+13. **Self-monitoring**: internal counters (ingest rate, queue depth,
+    correlation latency, suppressed count, rejected count) and a `/health`
+    endpoint.
+
+## Scope (3-day build)
+
+Build fully: fingerprint, idempotency, suppression safeguards, burn rate with
+sample threshold, backpressure, injectable clock, repository layer.
+
+Build a simplified version: normalization (two source formats +
+`clock_suspect`), rule priority/version/scope fields (no rule management UI),
+counters + `/health`, `manual_lock` + split (no merge), scenario record/replay
+(hot reload = reload the rules file only).
+
+Only if time allows on Friday, otherwise document only: second-level
+(cross-service) correlation — parent/child incidents along a static dependency
+graph, root = most upstream service; no re-root. Dead man's switch is
+documented, not built.
+
+Do not build: Kubernetes/autoscaling, Kafka/Redis, rule management UI.
 
 ## Time
 
