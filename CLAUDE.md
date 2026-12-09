@@ -118,6 +118,24 @@ docs/
   讲不清的复杂度就砍掉。
 - 重要的决策和 trade-off 记到 `docs/design-journal.md`。
 
+## 分支流程
+
+- **所有新功能先从最新的 `main` 拉分支再开发，不直接在 `main` 上写代码。**
+- 分支命名：`feat/<模块或功能>`（如 `feat/ingest-idempotency`）、`fix/<问题>`、
+  `test/<内容>`、`docs/<内容>`。一个分支只做一个功能。
+- 分支上照样小步 commit；功能完成、`pytest` 全绿后再合回 `main`。
+- 合并用 `git merge --no-ff`（或 GitHub PR 选 "Create a merge commit"），
+  **禁止 squash merge 和 rebase merge**，保留分支上的每个 commit。
+- 合并后推送 `main`，删除已合并的分支。
+
+## 数据库文件
+
+- **SQLite 数据库文件（`*.db`、`*.sqlite3`）不提交到 git**，`.gitignore` 已忽略。
+  它是运行时生成的数据，会随每次运行变化，提交后只会产生无意义的二进制 diff。
+- 提交的是"怎么生成它"：建表语句放在 repository 层的 schema 代码里，服务启动时
+  自动建表；演示数据由 `generators/` 的场景生成器产生。
+- 测试一律用临时库或 `:memory:`，不依赖任何已有的 `.db` 文件。
+
 ## Commit 规范
 
 - commit 小而频繁，每个只做一件事；信息真实、具体，用英文。
