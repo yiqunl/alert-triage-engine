@@ -87,7 +87,7 @@ docs/
 
 0. **内部告警模型** = Prometheus 单条告警结构（`status`、`labels`、`annotations`、
    `startsAt`、`endsAt`）+ 接入元数据（`source`、`label_hash`、`received_at`、
-   `delivery_count`、`quality_flags`）。元数据不放进 `labels`。`generic` 格式在接入时
+   `delivery_count`、`quality_flags`、`source_ref`）。元数据不放进 `labels`。`generic` 格式在接入时
    转换成这个结构。
 1. **指纹**（关联用，回答"是不是同一类问题"）= hash(选定的 labels)。选哪些 labels 由服务端
    规则文件按 scope 配置（`include_labels` / `exclude_labels`），团队可提需求调粗或调细；
