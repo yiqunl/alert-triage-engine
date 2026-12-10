@@ -1,6 +1,7 @@
 """事件与时间线的 repository。所有事件相关的 SQL 都在这里（根目录第 11 条）。
 
 每个写方法都是一个事务：事件的变化和对应的时间线条目要么一起写入，要么都不写。
+调用方已经开了外层事务（sqlite.transaction）时，写方法并入外层事务，由外层统一提交。
 时间线只提供追加，不提供修改和删除。
 """
 
@@ -9,7 +10,9 @@ import sqlite3
 from dataclasses import replace
 
 from alert_triage.incidents.model import Incident, TimelineEntry
-from alert_triage.storage.sqlite import from_db_time, to_db_time
+from datetime import datetime
+
+from alert_triage.storage.sqlite import from_db_time, to_db_time, transaction
 
 # 开事件后可能变化的字段；其余字段（指纹、规则、opened_at 等）写入后不再修改
 _MUTABLE = (
@@ -33,7 +36,7 @@ class IncidentRepository:
         复发时（incident.recurrence_of 有值）同时在原事件的时间线追加 original_entry，
         detail 里补上新事件的 id。两边在同一个事务里，不会只注明一边。
         """
-        with self._conn:
+        with transaction(self._conn):
             cursor = self._conn.execute(
                 """
                 INSERT INTO incidents (
@@ -61,9 +64,16 @@ class IncidentRepository:
                 self._insert_entry(incident.recurrence_of, linked)
         return created
 
-    def update(self, incident: Incident, entry: TimelineEntry) -> None:
-        """保存事件的变化，并追加对应的时间线条目（同一事务）。"""
-        with self._conn:
+    def update(
+        self, incident: Incident, entry: TimelineEntry, others: tuple[tuple[int, TimelineEntry], ...] = ()
+    ) -> None:
+        """保存事件的变化，并追加对应的时间线条目（同一事务）。
+
+        others：同一事务里顺带写到其他事件时间线上的条目（如二级关联时父事件那一侧）。
+        """
+        with transaction(self._conn):
+            for other_id, other_entry in others:
+                self._insert_entry(other_id, other_entry)
             self._conn.execute(
                 f"UPDATE incidents SET {', '.join(f'{c} = ?' for c in _MUTABLE)} WHERE id = ?",
                 (
@@ -78,8 +88,13 @@ class IncidentRepository:
 
     def append(self, incident_id: int, entry: TimelineEntry) -> None:
         """只追加时间线，不改事件（例如归入告警）。"""
-        with self._conn:
-            self._insert_entry(incident_id, entry)
+        self.append_many(((incident_id, entry),))
+
+    def append_many(self, entries: tuple[tuple[int, TimelineEntry], ...]) -> None:
+        """往多个事件的时间线各追加一条，同一事务。"""
+        with transaction(self._conn):
+            for incident_id, entry in entries:
+                self._insert_entry(incident_id, entry)
 
     def latest_for_fingerprint(self, fingerprint: str) -> Incident | None:
         """同一指纹可能有多个事件（复发、拆分）：优先取未关闭的，其次取最新的。"""
@@ -92,6 +107,41 @@ class IncidentRepository:
             (fingerprint,),
         ).fetchone()
         return _to_incident(row) if row else None
+
+    def recovered_unresolved(self) -> list[Incident]:
+        """告警已全部恢复、还没关闭的事件（8c 静默计时中）。tick() 据此判断静默期是否已满。"""
+        rows = self._conn.execute(
+            "SELECT * FROM incidents WHERE recovered_at IS NOT NULL AND status != 'resolved' ORDER BY id"
+        )
+        return [_to_incident(row) for row in rows]
+
+    def unresolved_for_services(self, services: frozenset[str], opened_since: datetime) -> list[Incident]:
+        """这些服务上未关闭、且在 opened_since 之后（含）开出的事件，按开出先后排序。
+        二级关联找父事件和"下游的组"时用；服务数是依赖图的规模，参数个数有限。"""
+        if not services:
+            return []
+        placeholders = ", ".join("?" for _ in services)
+        rows = self._conn.execute(
+            f"""
+            SELECT * FROM incidents
+             WHERE status != 'resolved' AND service IN ({placeholders}) AND opened_at >= ?
+             ORDER BY opened_at, id
+            """,
+            (*sorted(services), to_db_time(opened_since)),
+        )
+        return [_to_incident(row) for row in rows]
+
+    def unresolved_children(self, parent_id: int) -> int:
+        """父事件下还没关闭的子事件数（根目录第 7 条：父事件等子事件全部关闭再关）。"""
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM incidents WHERE parent_id = ? AND status != 'resolved'", (parent_id,)
+        ).fetchone()
+        return row[0]
+
+    def flapping(self) -> list[Incident]:
+        """已标记 flapping 的事件（含已关闭的）。tick() 据此判断是否取消标记、是否该提醒。"""
+        rows = self._conn.execute("SELECT * FROM incidents WHERE flapping = 1 ORDER BY id")
+        return [_to_incident(row) for row in rows]
 
     def get(self, incident_id: int) -> Incident | None:
         row = self._conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()

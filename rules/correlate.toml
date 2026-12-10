@@ -1,0 +1,57 @@
+# 关联规则：控制关联引擎的参数。
+#
+# 结构和 fingerprint.toml 相同：每条规则有 id、version、priority、scope，
+# 在 scope 匹配告警的规则中取 priority 最大的一条；事件会记录命中的规则 id 和 version。
+# 修改规则时必须把 version 加一；同一个 version 加载过后内容不能再变，version 也不能回退。
+#
+# 和指纹规则的不同：服务规则里没写的参数，取全局规则的值。所以全局规则必须写全所有参数，
+# 服务规则只写想覆盖的那几项。
+
+# 默认规则：所有参数的默认值。
+[[rules]]
+id = "default"
+version = 4
+priority = 0
+scope = { global = true }
+# 事件 resolved 之后，同一指纹在这个时间内再次 firing：重开原事件（被人工关闭的事件则新建并关联）；
+# 超过这个时间：新建事件。
+reopen_window_minutes = 30
+# 8c 恢复确认：事件的告警全部恢复后，静默满这么久才关闭；期间再次 firing 只记一次 flap。
+# 已被 ack 的事件静默期满后不关闭，只提醒人工确认关闭（每次恢复提醒一次）。
+quiet_minutes = 5
+# 8b 聚合阈值：单发不重要、多发才重要的告警先待定，同时 firing 的不同成员（不同来源或 label_hash）
+# 达到 min_members 才开事件。0 = 不启用（默认：第一条 firing 就开事件，8a）。
+# 单个成员持续 firing 满 hold_minutes 也开事件（按告警本身级别，走工单不 page）。
+# 恢复了、最终没开事件的告警记为抑制（aggregated_recovered），计数可见。
+min_members = 0
+hold_minutes = 30
+# 按同时 firing 的成员数升级严重度，只升不降：[[成员数, 级别], ...]
+escalate = []
+# 8d flapping：同一条告警（同一来源 + 同一 label_hash）flap_window_minutes 内 firing flap_threshold 次，
+# 事件标记为 flapping：之后的反复只记时间线、不通知（状态照常变化）。
+# 最近一个窗口内没有任何告警 firing 超过 1 次时取消标记。0 = 不启用。
+# 标记满 flap_expire_minutes 仍在抖动，再提醒一次（抑制保险，根目录第 5 条）。
+flap_window_minutes = 30
+flap_threshold = 3
+flap_expire_minutes = 60
+
+# 服务规则示例（取消注释即可使用）：checkout-api 的事件 2 小时内复发都算同一个事件。
+#
+# [[rules]]
+# id = "checkout-long-reopen"
+# version = 1
+# priority = 10
+# scope = { service = "checkout-api" }
+# reopen_window_minutes = 120
+
+# 聚合示例（取消注释即可使用）：单节点 CPU > 70% 不重要，10 个节点同时出现才开事件，
+# 30 个节点升到 P1；单个节点持续 1 小时也开一个工单级别的事件。
+#
+# [[rules]]
+# id = "node-cpu-aggregate"
+# version = 1
+# priority = 20
+# scope = { service = "node", alertname = "HighCPU" }
+# min_members = 10
+# hold_minutes = 60
+# escalate = [[10, "P2"], [30, "P1"]]

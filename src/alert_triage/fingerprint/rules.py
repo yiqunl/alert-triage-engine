@@ -1,8 +1,7 @@
-"""指纹规则文件的加载与校验。
+"""指纹规则：每条规则用 include_labels 或 exclude_labels 挑出参与指纹的标签。
 
-规则文件是系统边界（团队提需求、人工修改），所以这里严格校验：
-任何不合法都直接报错，并指出是哪条规则、哪个字段。宁可加载失败，也不带着
-有歧义的规则运行。
+规则文件的公共部分（scope、priority、规则集校验、版本号保护、重新加载）在 alert_triage.rulebase，
+这里只定义指纹规则自己的字段。
 
 文件格式（TOML）：
 
@@ -14,28 +13,15 @@
     exclude_labels = ["instance", "pod"]
 """
 
-import tomllib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-RULE_KEYS = {"id", "version", "priority", "scope", "include_labels", "exclude_labels"}
+from alert_triage import rulebase
+from alert_triage.rulebase import RuleError, Scope  # noqa: F401  （调用方从这里导入）
 
-
-class RuleError(ValueError):
-    """规则文件不合法。"""
-
-
-@dataclass(frozen=True)
-class Scope:
-    """规则作用范围，只有三种形态：全局、某个服务、某个服务的某个告警名。"""
-
-    service: str | None = None  # None 表示全局
-    alertname: str | None = None
-
-    @property
-    def is_global(self) -> bool:
-        return self.service is None
+RULE_KEYS = rulebase.COMMON_KEYS | {"include_labels", "exclude_labels"}
 
 
 @dataclass(frozen=True)
@@ -49,63 +35,49 @@ class FingerprintRule:
     exclude_labels: frozenset[str] | None = None
 
 
-class RuleBook:
-    """持有当前生效的规则，支持手动重新加载。
+class RuleBook(rulebase.RuleBook[FingerprintRule]):
+    kind = "fingerprint"
 
-    启动时规则文件不合法就直接失败（服务不带着坏规则启动）。
-    重新加载时先完整校验新文件，通过才整体替换；失败则抛 RuleError，旧规则保持生效，
-    绝不进入"没有规则"或"只换了一半"的状态。
-    """
+    def load(self, path: Path) -> tuple[FingerprintRule, ...]:
+        return load_rules(path)
 
-    def __init__(self, path: str | Path):
-        self.path = Path(path)
-        self.rules = load_rules(self.path)
-
-    def reload(self) -> None:
-        new_rules = load_rules(self.path)  # 失败在这里抛出，下面的替换不会执行
-        self.rules = new_rules
+    def content(self, rule: FingerprintRule) -> str:
+        return rule_content(rule)
 
 
 def load_rules(path: str | Path) -> tuple[FingerprintRule, ...]:
     """读取并校验规则文件。任何问题都抛 RuleError（包括文件读不到、TOML 语法错误）。"""
-    try:
-        # utf-8-sig：Windows 上的一些编辑器保存时会在文件开头加 BOM，tomllib 不接受 BOM
-        with open(path, encoding="utf-8-sig") as f:
-            data = tomllib.loads(f.read())
-    except OSError as exc:
-        raise RuleError(f"cannot read rules file {path}: {exc}") from None
-    except tomllib.TOMLDecodeError as exc:
-        raise RuleError(f"invalid TOML in {path}: {exc}") from None
-    return parse_rules(data)
+    return _parse_tables(rulebase.load_toml(path))
 
 
 def parse_rules(data: Any) -> tuple[FingerprintRule, ...]:
     """校验已解析的规则数据，返回按 priority 从高到低排序的规则。"""
-    if not isinstance(data, dict) or set(data) != {"rules"} or not isinstance(data["rules"], list):
-        raise RuleError("rules file must contain only a [[rules]] list")
+    return _parse_tables(rulebase.rule_tables(data))
 
-    rules = [_parse_rule(raw, index) for index, raw in enumerate(data["rules"])]
-    _check_rule_set(rules)
-    return tuple(sorted(rules, key=lambda r: r.priority, reverse=True))
+
+def rule_content(rule: FingerprintRule) -> str:
+    """规则内容（除 id、version 外的全部字段）的规范化 JSON，用来判断"内容变没变"。
+
+    priority 和 scope 也算内容：它们改变的是"哪些告警用这条规则"，同样影响归类结果。
+    """
+    return json.dumps(
+        {
+            "priority": rule.priority,
+            "scope": {"service": rule.scope.service, "alertname": rule.scope.alertname},
+            "include_labels": sorted(rule.include_labels) if rule.include_labels is not None else None,
+            "exclude_labels": sorted(rule.exclude_labels) if rule.exclude_labels is not None else None,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+
+
+def _parse_tables(tables: list[dict]) -> tuple[FingerprintRule, ...]:
+    return rulebase.check_rule_set([_parse_rule(raw, index) for index, raw in enumerate(tables)])
 
 
 def _parse_rule(raw: Any, index: int) -> FingerprintRule:
-    where = f"rules[{index}]"
-    if not isinstance(raw, dict):
-        raise RuleError(f"{where}: must be a table")
-    if isinstance(raw.get("id"), str) and raw["id"]:
-        where = f"rule '{raw['id']}' ({where})"
-    else:
-        raise RuleError(f"{where}: 'id' must be a non-empty string")
-
-    unknown = set(raw) - RULE_KEYS
-    if unknown:
-        raise RuleError(f"{where}: unknown keys {sorted(unknown)}")
-
-    version = _int_field(raw, "version", where)
-    if version < 1:
-        raise RuleError(f"{where}: 'version' must be >= 1")
-    priority = _int_field(raw, "priority", where)
+    where = rulebase.check_common(raw, index, RULE_KEYS)
 
     has_include = "include_labels" in raw
     if has_include == ("exclude_labels" in raw):
@@ -115,20 +87,12 @@ def _parse_rule(raw: Any, index: int) -> FingerprintRule:
 
     return FingerprintRule(
         id=raw["id"],
-        version=version,
-        priority=priority,
-        scope=_parse_scope(raw.get("scope"), where),
+        version=raw["version"],
+        priority=raw["priority"],
+        scope=rulebase.parse_scope(raw.get("scope"), where),
         include_labels=labels if has_include else None,
         exclude_labels=None if has_include else labels,
     )
-
-
-def _int_field(raw: dict, field: str, where: str) -> int:
-    value = raw.get(field)
-    # bool 是 int 的子类，要单独排除
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise RuleError(f"{where}: '{field}' must be an integer")
-    return value
 
 
 def _label_list(value: Any, field: str, where: str) -> frozenset[str]:
@@ -138,54 +102,3 @@ def _label_list(value: Any, field: str, where: str) -> frozenset[str]:
     if len(set(value)) != len(value):
         raise RuleError(f"{where}: '{field}' contains duplicates")
     return frozenset(value)
-
-
-def _parse_scope(raw: Any, where: str) -> Scope:
-    if raw == {"global": True}:
-        return Scope()
-    if isinstance(raw, dict) and set(raw) in ({"service"}, {"service", "alertname"}):
-        values = list(raw.values())
-        if all(isinstance(v, str) and v for v in values):
-            return Scope(service=raw["service"], alertname=raw.get("alertname"))
-    raise RuleError(
-        f"{where}: 'scope' must be {{ global = true }}, {{ service = \"...\" }} "
-        f"or {{ service = \"...\", alertname = \"...\" }}"
-    )
-
-
-def _check_rule_set(rules: list[FingerprintRule]) -> None:
-    """跨规则的校验：保证任何告警都恰好能选出一条规则，且选择没有歧义。"""
-    ids = [r.id for r in rules]
-    duplicates = sorted({i for i in ids if ids.count(i) > 1})
-    if duplicates:
-        raise RuleError(f"duplicate rule ids: {duplicates}")
-
-    global_rules = [r for r in rules if r.scope.is_global]
-    if len(global_rules) != 1:
-        # 恰好一条全局规则：保证每条告警都有规则兜底，也不会有永远用不上的全局规则
-        raise RuleError(f"exactly one global rule is required, found {len(global_rules)}")
-    fallback = global_rules[0]
-
-    service_rules = [r for r in rules if not r.scope.is_global]
-    for rule in service_rules:
-        if rule.priority <= fallback.priority:
-            raise RuleError(
-                f"rule '{rule.id}': priority {rule.priority} must be higher than "
-                f"the global rule '{fallback.id}' ({fallback.priority})"
-            )
-
-    seen_scopes: dict[Scope, str] = {}
-    seen_priorities: dict[tuple[str, int], str] = {}
-    for rule in service_rules:
-        if rule.scope in seen_scopes:
-            raise RuleError(f"rules '{seen_scopes[rule.scope]}' and '{rule.id}' have the same scope")
-        seen_scopes[rule.scope] = rule.id
-
-        # 同一服务的规则可能同时匹配一条告警，priority 相同就无法决定用哪条
-        key = (rule.scope.service, rule.priority)
-        if key in seen_priorities:
-            raise RuleError(
-                f"rules '{seen_priorities[key]}' and '{rule.id}' share priority "
-                f"{rule.priority} within service '{rule.scope.service}'"
-            )
-        seen_priorities[key] = rule.id

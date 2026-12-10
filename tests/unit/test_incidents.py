@@ -40,7 +40,7 @@ def open_incident(svc, **overrides):
         fingerprint="fp-checkout-latency",
         service="checkout-api",
         alertname="HighLatency",
-        severity="warning",
+        severity="P3",
         fingerprint_rule=("default", 1),
         now=T0,
     )
@@ -64,7 +64,7 @@ def test_open_creates_incident_and_first_timeline_entry(svc, repo):
     assert entry.actor == m.SYSTEM
     assert entry.at == T0
     assert entry.detail == {
-        "severity": "warning", "fingerprint_rule": ["default", 1], "correlate_rule": ["node-cpu", 2]
+        "severity": "P3", "fingerprint_rule": ["default", 1], "correlate_rule": ["node-cpu", 2]
     }
 
 
@@ -76,7 +76,7 @@ def test_open_records_rule_ids_and_versions(svc, repo):
 
 def test_open_rejects_unknown_severity(svc):
     with pytest.raises(ValueError, match="unknown severity"):
-        open_incident(svc, severity="page")
+        open_incident(svc, severity="critical")
 
 
 def test_get_missing_returns_none(repo):
@@ -165,12 +165,12 @@ def test_locked_resolved_incident_cannot_be_auto_reopened(svc):
 def test_locked_incident_still_accepts_alerts_escalation_and_marks(svc, repo):
     acked = svc.ack(open_incident(svc), actor="colin", now=at(1))
     svc.attach_alerts(acked, count=20, members=12, now=at(2))
-    escalated = svc.escalate(acked, "high", reason="12 members", now=at(2))
+    escalated = svc.escalate(acked, "P2", reason="12 members", now=at(2))
     recovered = svc.mark_recovered(escalated, now=at(10))
     flapping = svc.set_flapping(recovered, True, now=at(11))
     stored = repo.get(acked.id)
     assert stored == flapping
-    assert (stored.status, stored.severity, stored.manual_lock) == ("ack", "high", True)
+    assert (stored.status, stored.severity, stored.manual_lock) == ("ack", "P2", True)
 
 
 def test_manual_reopen_sets_lock(svc, repo):
@@ -185,17 +185,17 @@ def test_manual_reopen_sets_lock(svc, repo):
 # ---------- 严重度 ----------
 
 def test_escalate_raises_severity_and_records_reason(svc, repo):
-    incident = open_incident(svc, severity="info")
-    escalated = svc.escalate(incident, "warning", reason="10 members", now=at(1))
-    assert escalated.severity == "warning"
+    incident = open_incident(svc, severity="P4")
+    escalated = svc.escalate(incident, "P3", reason="10 members", now=at(1))
+    assert escalated.severity == "P3"
     entry = repo.timeline(incident.id)[-1]
     assert entry.kind == m.ESCALATED
-    assert entry.detail == {"from": "info", "to": "warning", "reason": "10 members"}
+    assert entry.detail == {"from": "P4", "to": "P3", "reason": "10 members"}
 
 
-@pytest.mark.parametrize("severity", ["warning", "info"])
+@pytest.mark.parametrize("severity", ["P3", "P4"])
 def test_escalate_never_lowers_and_same_level_is_silent(svc, repo, severity):
-    incident = open_incident(svc, severity="warning")
+    incident = open_incident(svc, severity="P3")
     assert svc.escalate(incident, severity, reason="x", now=at(1)) == incident
     assert kinds(repo, incident) == [m.OPENED]
 
@@ -238,7 +238,7 @@ def test_attach_alerts_writes_one_entry_per_batch(svc, repo):
 def test_timeline_keeps_insertion_order_for_same_timestamp(svc, repo):
     incident = open_incident(svc)
     svc.attach_alerts(incident, count=1, members=1, now=T0)
-    svc.escalate(incident, "high", reason="x", now=T0)
+    svc.escalate(incident, "P2", reason="x", now=T0)
     assert kinds(repo, incident) == [m.OPENED, m.ALERTS_ATTACHED, m.ESCALATED]
 
 
@@ -430,3 +430,23 @@ def test_reminder_only_for_locked_unresolved_recovered(svc, case):
         incident = svc.resolve(acked_and_recovered(svc), actor="colin", now=at(20))
     with pytest.raises(ValueError, match="awaits manual resolve"):
         svc.await_manual_resolve(incident, now=at(30))
+
+
+# ---------- 严重度规范化 ----------
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("P1", "P1"), ("p2", "P2"), (" P4 ", "P4"),
+    ("critical", "P1"), ("HIGH", "P2"), ("warning", "P3"), ("info", "P4"),
+])
+def test_normalize_severity_recognized(raw, expected):
+    assert m.normalize_severity(raw) == (expected, True)
+
+
+@pytest.mark.parametrize("raw", [None, "", "page", "error", "P5", "P0", "none"])
+def test_normalize_severity_unknown_defaults_to_p3(raw):
+    assert m.normalize_severity(raw) == ("P3", False)
+
+
+def test_severity_order_p1_is_highest():
+    assert m.SEVERITY_ORDER[-1] == "P1"
+    assert m.normalize_severity("critical")[0] == m.SEVERITY_ORDER[-1]

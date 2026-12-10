@@ -14,8 +14,27 @@ ALLOWED_TRANSITIONS: set[tuple[str, str]] = {
     ("resolved", "open"),
 }
 
-# 严重度从低到高，与 ingest 的映射一致（P4 info、P3 warning、P2 high、P1 critical）
-SEVERITY_ORDER = ("info", "warning", "high", "critical")
+# 事件严重度统一用 P1–P4，从低到高排列（P1 最严重）。
+SEVERITY_ORDER = ("P4", "P3", "P2", "P1")
+
+# 告警 labels 里的 severity 来源各异：P1–P4 原样保留，Prometheus 常见的四个词按此转换。
+_SEVERITY_ALIASES = {"critical": "P1", "high": "P2", "warning": "P3", "info": "P4"}
+
+# 缺失或不认识的值按 P3：宁可多提醒，不把真故障降成最低级（根目录第 5 条）。
+DEFAULT_SEVERITY = "P3"
+
+
+def normalize_severity(raw: str | None) -> tuple[str, bool]:
+    """把告警的 severity 标签转成事件严重度，返回 (严重度, 是否识别)。
+
+    大小写不敏感。未识别时返回 (DEFAULT_SEVERITY, False)，调用方在时间线注明原值。
+    """
+    value = (raw or "").strip()
+    if value.upper() in SEVERITY_ORDER:
+        return value.upper(), True
+    if value.lower() in _SEVERITY_ALIASES:
+        return _SEVERITY_ALIASES[value.lower()], True
+    return DEFAULT_SEVERITY, False
 
 SYSTEM = "system"  # 自动操作的 actor
 
@@ -35,8 +54,14 @@ RECOVERED = "recovered"
 RECOVERY_CLEARED = "recovery_cleared"
 FLAPPING_MARKED = "flapping_marked"
 FLAPPING_CLEARED = "flapping_cleared"
+FLAPPING_PERSISTING = "flapping_persisting"  # 标记满过期时间仍在抖动：再提醒一次（根目录第 5 条）
 AWAITING_MANUAL_RESOLVE = "awaiting_manual_resolve"
 RECURRED_AS = "recurred_as"
+# 二级关联（根目录第 4 条）
+LINKED_TO_PARENT = "linked_to_parent"                # 子事件：挂到父事件 INC-x 下
+CHILD_LINKED = "child_linked"                        # 父事件：挂入子事件 INC-y
+SUSPECTED_UPSTREAM_ROOT = "suspected_upstream_root"  # 组的根：更上游的 INC-x 后开出，疑似根因，待确认（不换根）
+POSSIBLE_ROOT_OF = "possible_root_of"                # 后开出的上游事件：可能是这些组的根因
 
 # match_fingerprint 的四种结果：correlate 据此决定下一步
 ACTIVE = "active"            # 有未关闭的事件 -> 归入

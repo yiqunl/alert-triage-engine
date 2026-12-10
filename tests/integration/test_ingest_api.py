@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from alert_triage.app import create_app
 from alert_triage.clock import FakeClock
 from alert_triage.storage.alerts import AlertRepository
+from alert_triage.storage.sqlite import connect
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "alertmanager_webhook.json"
 NOW = datetime(2026, 12, 9, 10, 1, tzinfo=timezone.utc)
@@ -30,7 +31,7 @@ def db_path(tmp_path):
 
 @pytest.fixture
 def client(db_path):
-    app = create_app(db_path=db_path, clock=FakeClock(NOW))
+    app = create_app(db_path=db_path, clock=FakeClock(NOW), correlate_interval=None)
     # with 语句会触发 lifespan：启动时打开数据库连接，结束时关闭
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
@@ -114,29 +115,32 @@ def test_missing_source_is_422(client, url, webhook):
 
 # ---------- 落库失败与重试 ----------
 
-def test_storage_failure_is_500_and_retry_is_safe(client, db_path, webhook, monkeypatch):
+def test_storage_failure_rolls_back_whole_request_and_retry_is_safe(client, db_path, webhook, monkeypatch):
     second = copy.deepcopy(webhook["alerts"][0])
     second["labels"]["pod"] = "checkout-api-7d9f-zz9q1"
     webhook["alerts"].append(second)
 
-    # 第二条告警落库时数据库出错，只出错一次
-    real_save = AlertRepository.save
+    # 第二条告警写入时数据库出错，只出错一次
+    real_save_one = AlertRepository._save_one
     calls = {"n": 0}
 
-    def flaky_save(self, alert):
+    def flaky_save_one(self, alert, fingerprint):
         calls["n"] += 1
         if calls["n"] == 2:
             raise sqlite3.OperationalError("disk I/O error")
-        return real_save(self, alert)
+        return real_save_one(self, alert, fingerprint)
 
-    monkeypatch.setattr(AlertRepository, "save", flaky_save)
+    monkeypatch.setattr(AlertRepository, "_save_one", flaky_save_one)
 
     assert client.post(URL, json=webhook).status_code == 500  # Alertmanager 会重试
+    # 整个请求一个事务：第一条也被回滚，计数也没变（这个请求在守恒里还不算"收到"）
+    assert stored_rows(db_path) == []
+    assert client.get("/health").json()["ingest"] == {}
 
-    # 重试整批：第一条已经写入，判为重复；第二条这次写入成功
+    # 重试整批：两条都正常接收
     retry = client.post(URL, json=webhook)
     assert retry.status_code == 200
-    assert [r["outcome"] for r in retry.json()["results"]] == ["duplicate", "accepted"]
+    assert [r["outcome"] for r in retry.json()["results"]] == ["accepted", "accepted"]
     assert len(stored_rows(db_path)) == 2
     assert_conserved(client)
 
@@ -199,3 +203,64 @@ def test_health_lists_counters_per_source(client, webhook):
     assert set(body["ingest"]) == {"prom-prod-east", "prom-prod-west"}
     assert body["ingest"]["prom-prod-west"]["accepted"] == 1
     assert_conserved(client)
+
+
+# ---------- 指纹在接入时算好存下 ----------
+
+def stored_fingerprints(db_path):
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute(
+        "SELECT fingerprint, fingerprint_rule_id, fingerprint_rule_version, outcome FROM alerts ORDER BY id"
+    ).fetchall()
+    conn.close()
+    return rows
+
+
+def test_ingest_stores_fingerprint_with_matched_rule(client, db_path, webhook):
+    second = copy.deepcopy(webhook["alerts"][0])
+    second["labels"]["pod"] = "checkout-api-7d9f-zz9q1"  # 只差高基数标签
+    webhook["alerts"].append(second)
+    client.post(URL, json=webhook)
+
+    rows = stored_fingerprints(db_path)
+    assert len(rows) == 2
+    # 默认规则去掉了 pod：两条是不同的告警（label_hash 不同），但属于同一类问题（同一个指纹）
+    assert rows[0] == rows[1]
+    fp, rule_id, rule_version, outcome = rows[0]
+    assert (rule_id, rule_version, outcome) == ("default", 2, None)
+    assert len(fp) == 64  # SHA-256
+
+
+def test_ingest_counts_satisfy_conservation(client, db_path, webhook):
+    client.post(URL, json=webhook)
+    client.post(URL, json=webhook)  # 重复投递
+    client.post(URL, json={"alerts": [{"labels": {}}]})  # 坏告警被拒绝
+    conn = connect(db_path)  # 应用的连接属于服务线程，测试用自己的连接读
+    c = AlertRepository(conn).conservation()
+    conn.close()
+    assert c == {"received": 3, "rejected": 1, "duplicate": 1, "suppressed": 0, "attached": 0, "pending": 1}
+
+
+def test_same_alert_twice_in_one_request_is_accepted_then_duplicate(client, db_path, webhook):
+    webhook["alerts"].append(copy.deepcopy(webhook["alerts"][0]))
+    response = client.post(URL, json=webhook)
+    assert [r["outcome"] for r in response.json()["results"]] == ["accepted", "duplicate"]
+    assert stored_rows(db_path) == [("prom-prod-east", "firing", 2)]
+    assert_conserved(client)
+
+
+def test_results_keep_request_order_with_mixed_outcomes(client, webhook):
+    good = webhook["alerts"][0]
+    other = copy.deepcopy(good)
+    other["labels"]["pod"] = "checkout-api-7d9f-zz9q1"
+    bad = {"labels": {}}
+    webhook["alerts"] = [bad, good, bad, good, other]
+    outcomes = [(r["index"], r["outcome"]) for r in client.post(URL, json=webhook).json()["results"]]
+    assert outcomes == [(0, "rejected"), (1, "accepted"), (2, "rejected"), (3, "duplicate"), (4, "accepted")]
+    assert ingest_counts(client) == {"received": 5, "accepted": 2, "duplicate": 1, "rejected": 2}
+
+
+def test_request_with_only_rejections_is_counted(client):
+    response = client.post(URL, json={"alerts": [{"labels": {}}, {"labels": {}}]})
+    assert [r["outcome"] for r in response.json()["results"]] == ["rejected", "rejected"]
+    assert ingest_counts(client) == {"received": 2, "accepted": 0, "duplicate": 0, "rejected": 2}

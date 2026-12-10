@@ -8,6 +8,7 @@ import json
 from dataclasses import dataclass
 
 from alert_triage.fingerprint.rules import FingerprintRule
+from alert_triage.rulebase import select_rule
 from alert_triage.ingest.model import Alert
 
 # 无论规则怎么写都参与指纹：保证不会跨服务、跨告警名合并
@@ -21,18 +22,6 @@ class FingerprintResult:
     rule_version: int
 
 
-def select_rule(labels: dict[str, str], rules: tuple[FingerprintRule, ...]) -> FingerprintRule:
-    """返回 scope 匹配的规则中 priority 最大的一条。
-
-    rules 来自 load_rules：已按 priority 从高到低排序，且恰好有一条全局规则兜底，
-    所以总能找到。
-    """
-    for rule in rules:
-        if _matches(rule, labels):
-            return rule
-    raise LookupError("no matching rule; rules must come from load_rules")
-
-
 def fingerprint(alert: Alert, rules: tuple[FingerprintRule, ...]) -> FingerprintResult:
     rule = select_rule(alert.labels, rules)
     selected = _select_labels(alert.labels, rule)
@@ -41,15 +30,6 @@ def fingerprint(alert: Alert, rules: tuple[FingerprintRule, ...]) -> Fingerprint
         rule_id=rule.id,
         rule_version=rule.version,
     )
-
-
-def _matches(rule: FingerprintRule, labels: dict[str, str]) -> bool:
-    scope = rule.scope
-    if scope.is_global:
-        return True
-    if labels.get("service") != scope.service:
-        return False
-    return scope.alertname is None or labels.get("alertname") == scope.alertname
 
 
 def _select_labels(labels: dict[str, str], rule: FingerprintRule) -> dict[str, str]:

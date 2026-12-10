@@ -40,7 +40,7 @@ def rules_file(tmp_path):
 
 @pytest.fixture
 def client(tmp_path, rules_file):
-    app = create_app(db_path=str(tmp_path / "a.db"), clock=FakeClock(NOW), rules_path=str(rules_file))
+    app = create_app(db_path=str(tmp_path / "a.db"), clock=FakeClock(NOW), rules_path=str(rules_file), correlate_interval=None)
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
 
@@ -86,3 +86,79 @@ def test_app_refuses_to_start_with_invalid_rules(tmp_path):
     path.write_text("broken [", encoding="utf-8")
     with pytest.raises(RuleError):
         create_app(db_path=str(tmp_path / "a.db"), rules_path=str(path))
+
+
+def test_reload_rejects_content_change_without_version_bump(client, rules_file):
+    rules_file.write_text(GLOBAL_ONLY.replace('["pod"]', '["pod", "host"]'), encoding="utf-8")
+    response = client.post(RELOAD)
+    assert response.status_code == 422
+    assert "bump the version" in response.json()["detail"]["error"]
+    assert active_ids(client) == ["default"]
+
+
+def test_app_refuses_to_start_when_version_content_changed(tmp_path, rules_file):
+    db = str(tmp_path / "a.db")
+    create_app(db_path=db, clock=FakeClock(NOW), rules_path=str(rules_file))
+    rules_file.write_text(GLOBAL_ONLY.replace('["pod"]', '["pod", "host"]'), encoding="utf-8")
+    with pytest.raises(RuleError, match="different content"):
+        create_app(db_path=db, clock=FakeClock(NOW), rules_path=str(rules_file))
+
+
+# ---------- 关联规则 ----------
+
+def test_health_shows_correlate_rules(client):
+    assert client.get("/health").json()["correlate_rules"] == [
+        {"id": "default", "version": 4, "priority": 0}
+    ]
+
+
+def test_correlate_rules_reload(client, tmp_path):
+    response = client.post("/rules/correlate/reload")
+    assert response.status_code == 200
+    assert response.json() == {"active_rules": [{"id": "default", "version": 4, "priority": 0}]}
+
+
+def test_unknown_rule_kind_is_404(client):
+    assert client.post("/rules/burnrate/reload").status_code == 404
+
+
+def test_app_refuses_to_start_with_invalid_correlate_rules(tmp_path, rules_file):
+    bad = tmp_path / "correlate.toml"
+    bad.write_text('[[rules]]\nid = "default"\nversion = 1\npriority = 0\nscope = { global = true }\n',
+                   encoding="utf-8")
+    with pytest.raises(RuleError, match="must set every setting"):
+        create_app(db_path=str(tmp_path / "a.db"), rules_path=str(rules_file), correlate_rules_path=str(bad))
+
+
+# ---------- 依赖图 ----------
+
+def test_health_shows_dependency_graph(client):
+    assert client.get("/health").json()["dependency_graph"] == [{"id": "graph", "version": 1, "priority": 0}]
+
+
+def test_dependency_graph_reload(client):
+    response = client.post("/rules/dependencies/reload")
+    assert response.status_code == 200
+    assert response.json() == {"active_rules": [{"id": "graph", "version": 1, "priority": 0}]}
+
+
+def test_dependency_graph_with_a_cycle_is_422_and_keeps_old_graph(tmp_path, rules_file):
+    graph = tmp_path / "dependencies.toml"
+    graph.write_text('version = 1\nlink_window_minutes = 15\n[depends_on]\na = ["b"]\n', encoding="utf-8")
+    app = create_app(db_path=str(tmp_path / "g.db"), clock=FakeClock(NOW), rules_path=str(rules_file),
+                     dependencies_path=str(graph), correlate_interval=None)
+    with TestClient(app) as c:
+        graph.write_text('version = 2\nlink_window_minutes = 15\n[depends_on]\na = ["b"]\nb = ["a"]\n',
+                         encoding="utf-8")
+        response = c.post("/rules/dependencies/reload")
+        assert response.status_code == 422
+        assert "cycle a -> b -> a" in response.json()["detail"]["error"]
+        assert response.json()["detail"]["active_rules"] == [{"id": "graph", "version": 1, "priority": 0}]
+
+
+def test_app_refuses_to_start_with_an_invalid_dependency_graph(tmp_path, rules_file):
+    graph = tmp_path / "dependencies.toml"
+    graph.write_text('version = 1\nlink_window_minutes = 15\n[depends_on]\na = ["a"]\n', encoding="utf-8")
+    with pytest.raises(RuleError, match="cannot depend on itself"):
+        create_app(db_path=str(tmp_path / "g.db"), clock=FakeClock(NOW), rules_path=str(rules_file),
+                   dependencies_path=str(graph))

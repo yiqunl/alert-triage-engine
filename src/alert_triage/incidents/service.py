@@ -34,7 +34,14 @@ class IncidentService:
         now: datetime,
         correlate_rule: tuple[str, int] | None = None,
         recurrence_of: int | None = None,
+        raw_severity: str | None = None,
+        aggregation: dict | None = None,
     ) -> Incident:
+        """开事件。raw_severity：告警的 severity 标签无法识别时传入原值，记进时间线。
+
+        aggregation：8b 聚合开的事件传入开事件的原因（threshold / hold）和成员数，记进时间线；
+        hold 开的事件之后由 notify 只发工单、不 page。
+        """
         _check_severity(severity)
         incident = Incident(
             fingerprint=fingerprint,
@@ -52,6 +59,10 @@ class IncidentService:
         detail = {"severity": severity, "fingerprint_rule": list(fingerprint_rule)}
         if correlate_rule:
             detail["correlate_rule"] = list(correlate_rule)
+        if raw_severity is not None:
+            detail["raw_severity"] = raw_severity
+        if aggregation is not None:
+            detail["aggregation"] = aggregation
         original_entry = None
         if recurrence_of:
             # 复发：新事件注明"复发自"，原事件同时追加"复发为"（同一事务）
@@ -60,6 +71,13 @@ class IncidentService:
         return self._repo.create(
             incident, TimelineEntry(at=now, kind=m.OPENED, detail=detail), original_entry
         )
+
+    def get(self, incident_id: int) -> Incident | None:
+        return self._repo.get(incident_id)
+
+    def recovered_unresolved(self) -> list[Incident]:
+        """告警已全部恢复、还没关闭的事件（8c 静默计时中）。"""
+        return self._repo.recovered_unresolved()
 
     def match_fingerprint(
         self, fingerprint: str, *, now: datetime, reopen_window: timedelta = m.DEFAULT_REOPEN_WINDOW
@@ -139,13 +157,86 @@ class IncidentService:
         self._repo.append(incident.id, TimelineEntry(at=now, kind=m.AWAITING_MANUAL_RESOLVE))
         return True
 
-    def set_flapping(self, incident: Incident, flapping: bool, *, now: datetime) -> Incident:
+    def set_flapping(
+        self, incident: Incident, flapping: bool, *, now: datetime, detail: dict | None = None
+    ) -> Incident:
+        """标记或取消 flapping（8d）。已经是这个状态就什么都不做，也不记时间线。"""
         if incident.flapping == flapping:
             return incident
         updated = replace(incident, flapping=flapping)
         kind = m.FLAPPING_MARKED if flapping else m.FLAPPING_CLEARED
-        self._repo.update(updated, TimelineEntry(at=now, kind=kind))
+        self._repo.update(updated, TimelineEntry(at=now, kind=kind, detail=detail or {}))
         return updated
+
+    # ---------- 二级关联（不改状态） ----------
+
+    def link_parent(self, child: Incident, parent: Incident, *, graph_version: int, now: datetime) -> Incident:
+        """把子事件挂到父事件下（根目录第 4 条），两边的时间线都记一条，同一事务。
+
+        父事件可以是被锁的：挂入子事件不改变父事件的归属和状态（第 14 条）。
+        """
+        updated = replace(child, parent_id=parent.id)
+        self._repo.update(
+            updated,
+            TimelineEntry(
+                at=now, kind=m.LINKED_TO_PARENT,
+                detail={"parent": parent.id, "root_service": parent.service, "graph_version": graph_version},
+            ),
+            others=((parent.id, TimelineEntry(
+                at=now, kind=m.CHILD_LINKED, detail={"child": child.id, "service": child.service},
+            )),),
+        )
+        return updated
+
+    def note_suspected_root(self, upstream: Incident, roots: list[Incident], *, now: datetime) -> None:
+        """不做 re-root：更上游的事件后开出时，只在已有组的根上记"疑似更上游根因，待确认"，
+        新事件上记它可能是哪些组的根因。不改任何事件的父子关系。"""
+        self._repo.append_many((
+            *((root.id, TimelineEntry(
+                at=now, kind=m.SUSPECTED_UPSTREAM_ROOT,
+                detail={"incident": upstream.id, "service": upstream.service},
+            )) for root in roots),
+            (upstream.id, TimelineEntry(
+                at=now, kind=m.POSSIBLE_ROOT_OF, detail={"incidents": [r.id for r in roots]},
+            )),
+        ))
+
+    def unresolved_for_services(self, services: frozenset[str], opened_since: datetime) -> list[Incident]:
+        return self._repo.unresolved_for_services(services, opened_since)
+
+    def unresolved_children(self, incident: Incident) -> int:
+        return self._repo.unresolved_children(incident.id)
+
+    def flapping_incidents(self) -> list[Incident]:
+        """已标记 flapping 的事件（含已关闭的）。"""
+        return self._repo.flapping()
+
+    def flapping_marked_at(self, incident: Incident) -> datetime | None:
+        """这一次被标记 flapping 的时间（时间线里最后一条"标记"）；没被标记返回 None。"""
+        if not incident.flapping:
+            return None
+        marks = [e.at for e in self._repo.timeline(incident.id) if e.kind == m.FLAPPING_MARKED]
+        return marks[-1] if marks else None
+
+    def remind_flapping(self, incident: Incident, *, firings: int, now: datetime) -> bool:
+        """标记满过期时间仍在抖动：时间线记一次提醒，交给 notify（根目录第 5 条）。
+
+        每次标记只提醒一次：这一次标记之后已经提醒过就什么都不做；取消后再次标记会再提醒。
+        firings 是标记以来抖动最多的成员 firing 的次数，被抑制的通知数因此可见。
+        返回是否新写了提醒。
+        """
+        marked_at = self.flapping_marked_at(incident)
+        if marked_at is None:
+            raise ValueError(f"{incident.display_id}: only a flapping incident can be reminded")
+        already = any(
+            e.kind == m.FLAPPING_PERSISTING and e.at >= marked_at for e in self._repo.timeline(incident.id)
+        )
+        if already:
+            return False
+        self._repo.append(
+            incident.id, TimelineEntry(at=now, kind=m.FLAPPING_PERSISTING, detail={"firings": firings})
+        )
+        return True
 
     # ---------- 自动改状态（受 manual_lock 约束） ----------
 

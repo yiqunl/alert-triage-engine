@@ -36,6 +36,43 @@ uvicorn alert_triage.app:create_app --factory --port 8000
 The SQLite database path comes from `ALERT_TRIAGE_DB` (default `alert_triage.db`);
 tables are created on startup. Docker Compose is coming soon.
 
+Correlation runs in the background inside the same process: every accepted alert is queued
+by fingerprint and a loop turns the queue into incidents a fraction of a second later. Alerts
+that were stored but not yet correlated when the service stopped are picked up again on
+startup.
+
+### Health and self-monitoring
+
+`GET /health` shows what the service is doing and whether any alert went missing:
+
+```json
+{
+  "ingest_rate_per_second": 120.5,
+  "correlate": {
+    "queue_depth": 3,
+    "oldest_queued_seconds": 0.4,
+    "held_fingerprints": 2,
+    "errors": 0,
+    "suppressed_by_reason": {"already_resolved": 1}
+  },
+  "conservation": {
+    "received": 900, "rejected": 2, "duplicate": 40, "suppressed": 1,
+    "attached": 850, "pending": 7, "balanced": true
+  }
+}
+```
+
+- `ingest_rate_per_second`: alerts received per second, averaged over the last 60 seconds.
+- `oldest_queued_seconds`: how long the oldest queued fingerprint has waited, which is the
+  correlation lag. During a storm it rises while ingest keeps accepting alerts.
+- `conservation`: every received alert is in exactly one bucket. `balanced` is false only if
+  an alert went missing, which should never happen.
+
+The response also lists the active rules and the per-source ingest counters.
+
+The project has no schema migrations. If you pull a change that alters the tables, delete
+your local database file (`alert_triage.db` and its `-wal` / `-shm` files) and restart.
+
 ### Sending alerts from Prometheus Alertmanager
 
 The ingest endpoint accepts Alertmanager's webhook body as-is. Point a receiver at it
@@ -85,7 +122,7 @@ alert's content, never from IDs supplied by the sender. Per-source counters are 
 | 200 | Request processed; see per-alert outcomes |
 | 400 | Body is not valid JSON or not in the expected format |
 | 422 | `source` query parameter missing |
-| 500 | Storage failed; safe to retry, already-stored alerts come back as `duplicate` |
+| 500 | Storage failed; nothing from this request was stored (one transaction per request), safe to retry |
 
 ## Tuning how alerts are grouped
 
@@ -93,7 +130,9 @@ Alerts are grouped into incidents by a **fingerprint**: a hash of selected label
 Which labels are selected is set in [`rules/fingerprint.toml`](rules/fingerprint.toml)
 (path from `ALERT_TRIAGE_RULES`). The default rule drops high-cardinality labels
 (`instance`, `pod`, `container`, `host`, `ip`, `request_id`, `trace_id`), so the same
-problem on many pods becomes one incident while each alert keeps its full labels.
+problem on many pods becomes one incident while each alert keeps its full labels. It also
+drops `severity`: a warning and a critical version of the same alert are one problem, and
+the more severe alert raises the incident's severity.
 
 A team that finds its alerts too fragmented, or too coarse, asks for a rule:
 
@@ -119,11 +158,72 @@ curl -X POST http://localhost:8000/rules/fingerprint/reload
 ```
 
 An invalid file is rejected with `422` and a message naming the rule; the previous
-rules stay active. The service also refuses to start with an invalid file. The active
+rules stay active.
+
+Every rule `version` is permanent. The first time an `(id, version)` is loaded, its content
+is recorded in the database, so incidents that record "rule `default` version 1" always mean
+the same rule. Changing a rule without bumping its version, or lowering a version, is
+rejected, even after a restart. The service also refuses to start with an invalid file. The active
 rules are listed in `GET /health`.
 
-> The reload endpoint has no authentication. It is meant for the demo; a production
-> deployment must put it behind auth.
+### Correlation settings
+
+`rules/correlate.toml` (path from `ALERT_TRIAGE_CORRELATE_RULES`) uses the same rule
+structure: `id`, `version`, `priority` and `scope`, the same selection and the same version
+rules. It holds the correlation engine's settings: the reopen window, aggregation,
+the quiet period and flapping detection, each described below. A
+service rule only needs the settings it overrides; anything it leaves out comes from the
+global rule, which must set them all. Reload it with
+`curl -X POST http://localhost:8000/rules/correlate/reload`.
+
+### Service dependencies
+
+`rules/dependencies.toml` (path from `ALERT_TRIAGE_DEPENDENCIES`) lists which services each
+service calls:
+
+```toml
+version = 1
+link_window_minutes = 15
+[depends_on]
+gateway = ["checkout-api", "search-api"]
+checkout-api = ["orders-db", "payments"]
+```
+
+Failures travel against the arrows: when `orders-db` fails, `checkout-api` and `gateway`
+alert too. The engine uses this graph to group those incidents under the one for the
+service furthest down the chain. Cycles and self-dependencies are rejected when the file is
+loaded. The file has a `version` and follows the same version rules as the rule files;
+reload it with `curl -X POST http://localhost:8000/rules/dependencies/reload`.
+
+> The reload endpoints have no authentication. They are meant for the demo; a production
+> deployment must put them behind auth.
+
+## How alerts become incidents
+
+Every stored alert is handed to the correlation engine, which queues work per fingerprint:
+during a storm, thousands of alerts with one fingerprint are a single queue entry. For each
+fingerprint the engine decides, in one transaction, where each pending alert goes:
+
+- A firing alert joins the fingerprint's open incident, reopens a recently resolved one, or
+  opens a new incident immediately. A more severe alert raises the incident's severity.
+- A resolved alert joins the incident of the firing alert it ends.
+- Alerts that should not open anything are *suppressed*, never dropped, and the reason is
+  stored: `resolved_without_incident` (a resolved with no matching firing),
+  `already_resolved` (a firing that arrives after its own resolved, e.g. after a retry) or
+  `aggregated_recovered` (see below).
+
+**Aggregation, for alerts that only matter in numbers.** A rule in `rules/correlate.toml`
+can set `min_members` for, say, a single node's CPU alert. Those alerts wait (they are
+*held*) until enough different members (a member is one source plus one exact label set)
+are firing at the same time, then one incident opens for all of them. `escalate` raises the
+severity as more members fire, for example `[[10, "P2"], [30, "P1"]]`. A single member that
+keeps firing for `hold_minutes` still opens an incident at its own severity, so nothing waits
+forever. A member that recovers before any incident opens is suppressed as
+`aggregated_recovered`. Aggregation is off by default (`min_members = 0`).
+
+Every received alert is always in exactly one bucket: rejected, duplicate, suppressed,
+attached to an incident, or still pending (queued, or held for aggregation). The engine's queue lives in memory, but it can be
+rebuilt from the pending alerts in the database after a crash.
 
 ## Incident lifecycle
 
@@ -132,6 +232,32 @@ transitions are open → ack, open → resolved, ack → resolved, and resolved 
 (a reopen). Anything else is rejected. Every change is written to the incident's
 append-only timeline together with who made it (`system` or a person), in the same
 transaction as the change itself.
+
+**Closing automatically.** When every alert in an incident has resolved (for each
+member, the most recent alert is a resolved one), the incident is marked recovered and a
+quiet period starts (`quiet_minutes` in `rules/correlate.toml`, default 5). If nothing
+fires during the quiet period, the incident is resolved. If something fires again, the
+timeline records a flap, the incident stays open and the quiet period starts over once
+everything has recovered again. The quiet period is checked against stored timestamps, so
+an incident whose quiet period ended while the service was down is closed right after
+restart.
+
+**Flapping.** If one alert (one source and label set) fires 3 times within 30 minutes, the
+incident is marked as flapping. Its state still changes as usual, but the repeated changes
+are meant to be recorded in the timeline only, not sent as new notifications. The mark is
+cleared once no alert in the incident has fired more than once in the last 30 minutes. If it
+is still flapping after 60 minutes, the timeline records one reminder with how many repeats
+were held back. All three numbers are settings in `rules/correlate.toml`.
+
+**Cascades.** When a new incident opens on a service, the engine looks for open incidents
+on the services it depends on (directly or not, per `rules/dependencies.toml`) that opened
+within `link_window_minutes`. If there are any, the new incident becomes a child of the one
+furthest down the dependency chain, so a database outage plus the API and gateway alerts it
+causes show up as one group with the database as its root. Groups are one level deep:
+every child points at the group's root. The engine never re-roots: if the database incident
+opens *after* the gateway's, it stays a separate incident, and both timelines note that the
+database is a suspected root cause, waiting for a person to confirm. A root incident only
+closes after all of its children have closed.
 
 **Acknowledging locks the incident.** When someone acks an incident (or manually
 reopens one), it gets a `manual_lock`: automation can still add alerts, raise the
@@ -153,7 +279,9 @@ A person-closed incident is not reopened automatically, because someone has alre
 confirmed it and may have written up its root cause; a recurrence deserves its own
 incident.
 
-Severity only goes up. Incidents and their timelines are stored in the same SQLite
+Incident severity is P1–P4 (P1 is the most severe). An alert's `severity` label may be
+P1–P4 or critical/high/warning/info; anything else, or a missing label, is treated as P3
+and the original value is noted in the timeline. Severity only goes up. Incidents and their timelines are stored in the same SQLite
 database as the alerts.
 
 ## Scenarios
