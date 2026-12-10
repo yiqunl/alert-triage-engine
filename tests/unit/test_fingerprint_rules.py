@@ -6,6 +6,7 @@ import pytest
 
 from alert_triage.fingerprint.rules import (
     FingerprintRule,
+    RuleBook,
     RuleError,
     Scope,
     load_rules,
@@ -242,3 +243,70 @@ def test_invalid_toml_raises_rule_error(tmp_path):
     path.write_text("[[rules]\nid = ", encoding="utf-8")
     with pytest.raises(RuleError, match="invalid TOML"):
         load_rules(path)
+
+
+# ---------- 重新加载 ----------
+
+VALID = (
+    '[[rules]]\nid = "default"\nversion = {version}\npriority = 0\n'
+    'scope = {{ global = true }}\nexclude_labels = ["pod"]\n'
+)
+
+
+def test_rulebook_loads_on_creation(tmp_path):
+    path = tmp_path / "rules.toml"
+    path.write_text(VALID.format(version=1), encoding="utf-8")
+    assert RuleBook(path).rules[0].version == 1
+
+
+def test_rulebook_creation_fails_on_invalid_file(tmp_path):
+    path = tmp_path / "rules.toml"
+    path.write_text("not toml [", encoding="utf-8")
+    with pytest.raises(RuleError):
+        RuleBook(path)
+
+
+def test_reload_picks_up_changes(tmp_path):
+    path = tmp_path / "rules.toml"
+    path.write_text(VALID.format(version=1), encoding="utf-8")
+    book = RuleBook(path)
+    path.write_text(VALID.format(version=2), encoding="utf-8")
+    book.reload()
+    assert book.rules[0].version == 2
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "not toml [",
+        VALID.format(version=0),  # 校验失败
+        VALID.format(version=2).replace("global = true", "service = \"x\""),  # 没有全局规则
+    ],
+)
+def test_failed_reload_keeps_old_rules(tmp_path, broken):
+    path = tmp_path / "rules.toml"
+    path.write_text(VALID.format(version=1), encoding="utf-8")
+    book = RuleBook(path)
+    before = book.rules
+    path.write_text(broken, encoding="utf-8")
+    with pytest.raises(RuleError):
+        book.reload()
+    assert book.rules is before
+
+
+def test_failed_reload_when_file_is_deleted_keeps_old_rules(tmp_path):
+    path = tmp_path / "rules.toml"
+    path.write_text(VALID.format(version=1), encoding="utf-8")
+    book = RuleBook(path)
+    path.unlink()
+    with pytest.raises(RuleError, match="cannot read"):
+        book.reload()
+    assert book.rules[0].version == 1
+
+
+def test_file_with_utf8_bom_is_accepted(tmp_path):
+    # Windows 上的一些编辑器（如 PowerShell 5.1 的 Set-Content）会写入 BOM
+    path = tmp_path / "rules.toml"
+    path.write_text(VALID.format(version=1), encoding="utf-8-sig")
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert load_rules(path)[0].id == "default"

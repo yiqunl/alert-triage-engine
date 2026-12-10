@@ -49,11 +49,29 @@ class FingerprintRule:
     exclude_labels: frozenset[str] | None = None
 
 
+class RuleBook:
+    """持有当前生效的规则，支持手动重新加载。
+
+    启动时规则文件不合法就直接失败（服务不带着坏规则启动）。
+    重新加载时先完整校验新文件，通过才整体替换；失败则抛 RuleError，旧规则保持生效，
+    绝不进入"没有规则"或"只换了一半"的状态。
+    """
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.rules = load_rules(self.path)
+
+    def reload(self) -> None:
+        new_rules = load_rules(self.path)  # 失败在这里抛出，下面的替换不会执行
+        self.rules = new_rules
+
+
 def load_rules(path: str | Path) -> tuple[FingerprintRule, ...]:
     """读取并校验规则文件。任何问题都抛 RuleError（包括文件读不到、TOML 语法错误）。"""
     try:
-        with open(path, "rb") as f:
-            data = tomllib.load(f)
+        # utf-8-sig：Windows 上的一些编辑器保存时会在文件开头加 BOM，tomllib 不接受 BOM
+        with open(path, encoding="utf-8-sig") as f:
+            data = tomllib.loads(f.read())
     except OSError as exc:
         raise RuleError(f"cannot read rules file {path}: {exc}") from None
     except tomllib.TOMLDecodeError as exc:

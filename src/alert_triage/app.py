@@ -1,7 +1,8 @@
-"""组装应用：管理数据库连接，注册各模块的路由。
+"""组装应用：管理数据库连接和规则，注册各模块的路由。
 
 启动：uvicorn alert_triage.app:create_app --factory
-数据库路径取环境变量 ALERT_TRIAGE_DB，默认 alert_triage.db（已被 .gitignore 忽略）。
+- 数据库路径取环境变量 ALERT_TRIAGE_DB，默认 alert_triage.db（已被 .gitignore 忽略）。
+- 指纹规则文件取环境变量 ALERT_TRIAGE_RULES，默认 rules/fingerprint.toml。
 """
 
 import os
@@ -10,14 +11,25 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 
 from alert_triage.clock import Clock, SystemClock
+from alert_triage.fingerprint.routes import router as fingerprint_router
+from alert_triage.fingerprint.routes import summarize
+from alert_triage.fingerprint.rules import RuleBook
 from alert_triage.ingest.routes import build_router as build_ingest_router
 from alert_triage.storage.alerts import AlertRepository
 from alert_triage.storage.sqlite import connect
 
 
-def create_app(db_path: str | None = None, clock: Clock | None = None) -> FastAPI:
+def create_app(
+    db_path: str | None = None,
+    clock: Clock | None = None,
+    rules_path: str | None = None,
+) -> FastAPI:
     db_path = db_path or os.environ.get("ALERT_TRIAGE_DB", "alert_triage.db")
+    rules_path = rules_path or os.environ.get("ALERT_TRIAGE_RULES", "rules/fingerprint.toml")
     clock = clock or SystemClock()
+    # 规则在这里加载而不是在 lifespan 里：文件不合法时立刻失败，服务不会带着坏规则启动。
+    # 它不是 SQLite 连接，没有线程限制。
+    rules = RuleBook(rules_path)
 
     # 连接必须在 lifespan 里创建：lifespan 和所有 async 接口运行在同一个事件循环线程，
     # 而 SQLite 连接不能跨线程使用。若在 create_app 里直接创建，调用 create_app 的线程
@@ -30,11 +42,17 @@ def create_app(db_path: str | None = None, clock: Clock | None = None) -> FastAP
         conn.close()
 
     app = FastAPI(title="AlertTriage", lifespan=lifespan)
+    app.state.rules = rules
     app.include_router(build_ingest_router(clock))
+    app.include_router(fingerprint_router)
 
     # 整个服务的健康状态，不属于某个模块，所以放在这里。
     @app.get("/health")
     async def health(request: Request):
-        return {"status": "ok", "ingest": request.app.state.repo.counters_by_source()}
+        return {
+            "status": "ok",
+            "ingest": request.app.state.repo.counters_by_source(),
+            "fingerprint_rules": summarize(request.app.state.rules.rules),
+        }
 
     return app
