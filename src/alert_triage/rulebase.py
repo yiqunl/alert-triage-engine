@@ -63,15 +63,19 @@ R = TypeVar("R", bound=Rule)
 
 def load_toml(path: str | Path) -> list[dict]:
     """读取规则文件，返回 [[rules]] 里的每张表。任何问题都抛 RuleError。"""
+    return rule_tables(read_toml(path))
+
+
+def read_toml(path: str | Path) -> dict:
+    """读取并解析 TOML 文件（依赖图这类不是 [[rules]] 列表的配置也用它）。"""
     try:
         # utf-8-sig：Windows 上的一些编辑器保存时会在文件开头加 BOM，tomllib 不接受 BOM
         with open(path, encoding="utf-8-sig") as f:
-            data = tomllib.loads(f.read())
+            return tomllib.loads(f.read())
     except OSError as exc:
         raise RuleError(f"cannot read rules file {path}: {exc}") from None
     except tomllib.TOMLDecodeError as exc:
         raise RuleError(f"invalid TOML in {path}: {exc}") from None
-    return rule_tables(data)
 
 
 def rule_tables(data: Any) -> list[dict]:

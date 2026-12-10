@@ -128,3 +128,37 @@ def test_app_refuses_to_start_with_invalid_correlate_rules(tmp_path, rules_file)
                    encoding="utf-8")
     with pytest.raises(RuleError, match="must set every setting"):
         create_app(db_path=str(tmp_path / "a.db"), rules_path=str(rules_file), correlate_rules_path=str(bad))
+
+
+# ---------- 依赖图 ----------
+
+def test_health_shows_dependency_graph(client):
+    assert client.get("/health").json()["dependency_graph"] == [{"id": "graph", "version": 1, "priority": 0}]
+
+
+def test_dependency_graph_reload(client):
+    response = client.post("/rules/dependencies/reload")
+    assert response.status_code == 200
+    assert response.json() == {"active_rules": [{"id": "graph", "version": 1, "priority": 0}]}
+
+
+def test_dependency_graph_with_a_cycle_is_422_and_keeps_old_graph(tmp_path, rules_file):
+    graph = tmp_path / "dependencies.toml"
+    graph.write_text('version = 1\nlink_window_minutes = 15\n[depends_on]\na = ["b"]\n', encoding="utf-8")
+    app = create_app(db_path=str(tmp_path / "g.db"), clock=FakeClock(NOW), rules_path=str(rules_file),
+                     dependencies_path=str(graph))
+    with TestClient(app) as c:
+        graph.write_text('version = 2\nlink_window_minutes = 15\n[depends_on]\na = ["b"]\nb = ["a"]\n',
+                         encoding="utf-8")
+        response = c.post("/rules/dependencies/reload")
+        assert response.status_code == 422
+        assert "cycle a -> b -> a" in response.json()["detail"]["error"]
+        assert response.json()["detail"]["active_rules"] == [{"id": "graph", "version": 1, "priority": 0}]
+
+
+def test_app_refuses_to_start_with_an_invalid_dependency_graph(tmp_path, rules_file):
+    graph = tmp_path / "dependencies.toml"
+    graph.write_text('version = 1\nlink_window_minutes = 15\n[depends_on]\na = ["a"]\n', encoding="utf-8")
+    with pytest.raises(RuleError, match="cannot depend on itself"):
+        create_app(db_path=str(tmp_path / "g.db"), clock=FakeClock(NOW), rules_path=str(rules_file),
+                   dependencies_path=str(graph))

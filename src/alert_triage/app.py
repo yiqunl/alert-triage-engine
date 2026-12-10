@@ -4,6 +4,7 @@
 - 数据库路径取环境变量 ALERT_TRIAGE_DB，默认 alert_triage.db（已被 .gitignore 忽略）。
 - 指纹规则文件取环境变量 ALERT_TRIAGE_RULES，默认 rules/fingerprint.toml。
 - 关联规则文件取环境变量 ALERT_TRIAGE_CORRELATE_RULES，默认 rules/correlate.toml。
+- 依赖图文件取环境变量 ALERT_TRIAGE_DEPENDENCIES，默认 rules/dependencies.toml。
 """
 
 import os
@@ -12,6 +13,7 @@ from contextlib import asynccontextmanager, closing
 from fastapi import FastAPI, Request
 
 from alert_triage.clock import Clock, SystemClock
+from alert_triage.correlate.dependencies import RuleBook as DependencyRuleBook
 from alert_triage.correlate.rules import RuleBook as CorrelateRuleBook
 from alert_triage.fingerprint.rules import RuleBook as FingerprintRuleBook
 from alert_triage.ingest.routes import build_router as build_ingest_router
@@ -27,11 +29,15 @@ def create_app(
     clock: Clock | None = None,
     rules_path: str | None = None,
     correlate_rules_path: str | None = None,
+    dependencies_path: str | None = None,
 ) -> FastAPI:
     db_path = db_path or os.environ.get("ALERT_TRIAGE_DB", "alert_triage.db")
     rules_path = rules_path or os.environ.get("ALERT_TRIAGE_RULES", "rules/fingerprint.toml")
     correlate_rules_path = correlate_rules_path or os.environ.get(
         "ALERT_TRIAGE_CORRELATE_RULES", "rules/correlate.toml"
+    )
+    dependencies_path = dependencies_path or os.environ.get(
+        "ALERT_TRIAGE_DEPENDENCIES", "rules/dependencies.toml"
     )
     clock = clock or SystemClock()
     # 规则在这里加载而不是在 lifespan 里：文件不合法（含版本号违规）时立刻失败，
@@ -41,6 +47,7 @@ def create_app(
         rulebooks = {
             "fingerprint": FingerprintRuleBook(rules_path, history, clock.now()),
             "correlate": CorrelateRuleBook(correlate_rules_path, history, clock.now()),
+            "dependencies": DependencyRuleBook(dependencies_path, history, clock.now()),
         }
 
     # 连接必须在 lifespan 里创建：lifespan 和所有 async 接口运行在同一个事件循环线程，
@@ -68,6 +75,7 @@ def create_app(
             "ingest": request.app.state.repo.counters_by_source(),
             "fingerprint_rules": summarize(request.app.state.rulebooks["fingerprint"].rules),
             "correlate_rules": summarize(request.app.state.rulebooks["correlate"].rules),
+            "dependency_graph": summarize(request.app.state.rulebooks["dependencies"].rules),
         }
 
     return app

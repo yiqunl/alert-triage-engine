@@ -1,0 +1,16 @@
+# 二级关联的静态依赖图（根目录第 4 条，correlate/dependencies.py）。
+#
+# A = ["B"] 表示 A 调用 / 依赖 B。故障逆着箭头传播：B 挂了，A 跟着报警。
+# 所以"根因"取依赖链最底层的服务：B 的事件是父事件，A 的事件挂在它下面。
+#
+# 修改时必须把 version 加一；同一个 version 加载过后内容不能再变，version 也不能回退。
+# 重新加载：POST /rules/dependencies/reload。服务名都是合成的演示数据。
+
+version = 1
+# 父事件必须在子事件开出前这么多分钟内开出，才挂成父子（规则为主，时间窗口为辅，第 3 条）。
+link_window_minutes = 15
+
+[depends_on]
+gateway = ["checkout-api", "search-api"]
+checkout-api = ["orders-db", "payments"]
+search-api = ["search-index"]

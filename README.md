@@ -136,11 +136,30 @@ rules are listed in `GET /health`.
 
 `rules/correlate.toml` (path from `ALERT_TRIAGE_CORRELATE_RULES`) uses the same rule
 structure: `id`, `version`, `priority` and `scope`, the same selection and the same version
-rules. It holds the correlation engine's settings, for now `reopen_window_minutes`: how long
-after an incident is resolved a recurrence reopens it instead of opening a new one. A
+rules. It holds the correlation engine's settings: the reopen window, aggregation,
+the quiet period and flapping detection, each described below. A
 service rule only needs the settings it overrides; anything it leaves out comes from the
 global rule, which must set them all. Reload it with
 `curl -X POST http://localhost:8000/rules/correlate/reload`.
+
+### Service dependencies
+
+`rules/dependencies.toml` (path from `ALERT_TRIAGE_DEPENDENCIES`) lists which services each
+service calls:
+
+```toml
+version = 1
+link_window_minutes = 15
+[depends_on]
+gateway = ["checkout-api", "search-api"]
+checkout-api = ["orders-db", "payments"]
+```
+
+Failures travel against the arrows: when `orders-db` fails, `checkout-api` and `gateway`
+alert too. The engine uses this graph to group those incidents under the one for the
+service furthest down the chain. Cycles and self-dependencies are rejected when the file is
+loaded. The file has a `version` and follows the same version rules as the rule files;
+reload it with `curl -X POST http://localhost:8000/rules/dependencies/reload`.
 
 > The reload endpoints have no authentication. They are meant for the demo; a production
 > deployment must put them behind auth.
