@@ -8,7 +8,7 @@ from typing import Literal
 
 from alert_triage.fingerprint.compute import FingerprintResult
 from alert_triage.ingest.model import Alert
-from alert_triage.storage.sqlite import to_db_time
+from alert_triage.storage.sqlite import to_db_time, transaction
 
 SaveOutcome = Literal["accepted", "duplicate"]
 COUNTER_NAMES = ("received", "accepted", "duplicate", "rejected")
@@ -51,7 +51,7 @@ class AlertRepository:
         - 幂等键已存在时判为重复投递，只更新投递统计；同一请求里出现两次的告警，第二次也是重复。
         - 重复投递不改指纹：保留第一次收到时按当时规则算出的结果。
         """
-        with self._conn:
+        with transaction(self._conn):
             outcomes = [self._save_one(alert, fp) for alert, fp in alerts]
             accepted = outcomes.count("accepted")
             self._bump(source, "received", len(alerts) + rejected)

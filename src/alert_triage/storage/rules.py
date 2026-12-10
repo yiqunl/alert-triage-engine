@@ -11,7 +11,7 @@
 import sqlite3
 from datetime import datetime
 
-from alert_triage.storage.sqlite import to_db_time
+from alert_triage.storage.sqlite import to_db_time, transaction
 
 
 class RuleHistoryRepository:
@@ -27,7 +27,7 @@ class RuleHistoryRepository:
 
     def register(self, kind: str, entries: list[tuple[str, int, str]], now: datetime) -> None:
         """登记 (id, version, 内容)。已登记过的版本保持原样（包括第一次加载的时间）。"""
-        with self._conn:
+        with transaction(self._conn):
             self._conn.executemany(
                 """
                 INSERT OR IGNORE INTO rule_versions (kind, rule_id, version, content, first_loaded_at)

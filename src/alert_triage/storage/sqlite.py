@@ -4,6 +4,8 @@
 """
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 
 SCHEMA = """
@@ -101,6 +103,29 @@ def to_db_time(value: datetime) -> str:
 
 def from_db_time(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """可嵌套的事务。所有 repository 的写方法都用它，不直接用 `with conn`。
+
+    - 最外层负责 BEGIN 和 COMMIT；出错（任何异常）整体 ROLLBACK，异常照常抛出。
+    - 已经在事务里时，内层什么都不做，直接并入外层：单独调用一个 repository 方法时
+      它自己就是一个事务；correlate 把"更新事件"和"写告警 outcome"包在一个外层事务里时，
+      它们合成一个事务，崩溃时要么都完成、要么都没发生。
+    - 为什么不能用 `with conn`：它在退出时总是提交，嵌套时内层会把外层做到一半的工作提前提交。
+    - 内层出错不会单独回滚，异常交给最外层决定（本项目不在事务中途吞掉异常，不需要 SAVEPOINT）。
+    """
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
 
 
 def connect(path: str) -> sqlite3.Connection:

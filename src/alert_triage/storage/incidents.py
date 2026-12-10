@@ -1,6 +1,7 @@
 """事件与时间线的 repository。所有事件相关的 SQL 都在这里（根目录第 11 条）。
 
 每个写方法都是一个事务：事件的变化和对应的时间线条目要么一起写入，要么都不写。
+调用方已经开了外层事务（sqlite.transaction）时，写方法并入外层事务，由外层统一提交。
 时间线只提供追加，不提供修改和删除。
 """
 
@@ -9,7 +10,7 @@ import sqlite3
 from dataclasses import replace
 
 from alert_triage.incidents.model import Incident, TimelineEntry
-from alert_triage.storage.sqlite import from_db_time, to_db_time
+from alert_triage.storage.sqlite import from_db_time, to_db_time, transaction
 
 # 开事件后可能变化的字段；其余字段（指纹、规则、opened_at 等）写入后不再修改
 _MUTABLE = (
@@ -33,7 +34,7 @@ class IncidentRepository:
         复发时（incident.recurrence_of 有值）同时在原事件的时间线追加 original_entry，
         detail 里补上新事件的 id。两边在同一个事务里，不会只注明一边。
         """
-        with self._conn:
+        with transaction(self._conn):
             cursor = self._conn.execute(
                 """
                 INSERT INTO incidents (
@@ -63,7 +64,7 @@ class IncidentRepository:
 
     def update(self, incident: Incident, entry: TimelineEntry) -> None:
         """保存事件的变化，并追加对应的时间线条目（同一事务）。"""
-        with self._conn:
+        with transaction(self._conn):
             self._conn.execute(
                 f"UPDATE incidents SET {', '.join(f'{c} = ?' for c in _MUTABLE)} WHERE id = ?",
                 (
@@ -78,7 +79,7 @@ class IncidentRepository:
 
     def append(self, incident_id: int, entry: TimelineEntry) -> None:
         """只追加时间线，不改事件（例如归入告警）。"""
-        with self._conn:
+        with transaction(self._conn):
             self._insert_entry(incident_id, entry)
 
     def latest_for_fingerprint(self, fingerprint: str) -> Incident | None:
