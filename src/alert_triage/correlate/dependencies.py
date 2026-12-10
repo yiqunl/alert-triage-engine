@@ -52,6 +52,10 @@ class DependencyGraph:
         """service 直接或间接依赖的所有服务（它的故障可能由这些服务引起）。"""
         return self.closure.get(service, frozenset())
 
+    def downstream_of(self, service: str) -> frozenset[str]:
+        """直接或间接依赖 service 的所有服务（service 的故障可能引起它们报警）。"""
+        return frozenset(s for s, upstream in self.closure.items() if service in upstream)
+
 
 class RuleBook(rulebase.RuleBook[DependencyGraph]):
     kind = "dependencies"

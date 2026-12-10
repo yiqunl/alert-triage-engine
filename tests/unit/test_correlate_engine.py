@@ -14,6 +14,7 @@ import pytest
 from alert_triage.clock import FakeClock
 from alert_triage.correlate import engine as e
 from alert_triage.correlate.engine import CorrelationEngine
+from alert_triage.correlate.dependencies import load_graph, parse_graph
 from alert_triage.correlate.rules import load_rules as load_correlate_rules
 from alert_triage.correlate.rules import parse_rules as parse_correlate_rules
 from alert_triage.fingerprint.compute import fingerprint
@@ -50,8 +51,11 @@ def clock():
     return FakeClock(T0)
 
 
-def rulebooks(correlate_rules=None):
-    return {"correlate": SimpleNamespace(rules=correlate_rules or load_correlate_rules(RULES_DIR / "correlate.toml"))}
+def rulebooks(correlate_rules=None, graph=None):
+    return {
+        "correlate": SimpleNamespace(rules=correlate_rules or load_correlate_rules(RULES_DIR / "correlate.toml")),
+        "dependencies": SimpleNamespace(graph=graph or load_graph(RULES_DIR / "dependencies.toml")),
+    }
 
 
 @pytest.fixture
@@ -1006,3 +1010,161 @@ def test_conservation_holds_while_flapping(engine, conn, clock):
         clock.advance(60)
     c = assert_conserved(conn)
     assert (c["attached"], c["pending"], c["suppressed"]) == (8, 0, 0)
+
+
+# ---------- 二级关联（级联） ----------
+# 依赖图 gateway -> app -> db：db 挂了，app、gateway 跟着报警；根因是 db。
+
+GRAPH = parse_graph({"version": 1, "link_window_minutes": 15, "depends_on": {"gateway": ["app"], "app": ["db"]}})
+
+
+@pytest.fixture
+def cascade(conn, clock):
+    return CorrelationEngine(conn, rulebooks(graph=GRAPH), clock)
+
+
+def open_on(conn, engine, clock, service, **kw):
+    """service 上的一条新告警（开始时间是现在），返回它所在的事件 id。"""
+    ingest(conn, engine, make_alert(clock, service=service, starts_at=clock.now(), **kw))
+    engine.drain()
+    return conn.execute("SELECT incident_id FROM alerts ORDER BY id DESC LIMIT 1").fetchone()[0]
+
+
+def resolve_on(conn, engine, clock, service, starts_at):
+    ingest(conn, engine, make_alert(clock, service=service, status="resolved", starts_at=starts_at))
+    engine.drain()
+
+
+def parent_of(conn, incident_id):
+    return incident(conn, incident_id).parent_id
+
+
+def test_downstream_incidents_join_the_root_cause_group(cascade, conn, clock):
+    db = open_on(conn, cascade, clock, "db")
+    clock.advance(60)
+    app = open_on(conn, cascade, clock, "app")
+    clock.advance(60)
+    gateway = open_on(conn, cascade, clock, "gateway")
+    assert (parent_of(conn, db), parent_of(conn, app), parent_of(conn, gateway)) == (None, db, db)
+    assert timeline(conn, app)[-2][0] == m.LINKED_TO_PARENT  # 之后还有一条"归入告警"
+    assert timeline(conn, app)[-2][1] == {"parent": db, "root_service": "db", "graph_version": 1}
+    children = [d for k, d in timeline(conn, db) if k == m.CHILD_LINKED]
+    assert children == [{"child": app, "service": "app"}, {"child": gateway, "service": "gateway"}]
+
+
+def test_child_of_a_child_points_at_the_group_root(cascade, conn, clock):
+    """db 已在窗口外，但它的子事件 app 在窗口内：gateway 挂到组的根 db 上，父子只有一层。"""
+    db = open_on(conn, cascade, clock, "db")
+    clock.advance(10 * 60)
+    open_on(conn, cascade, clock, "app")
+    clock.advance(10 * 60)
+    gateway = open_on(conn, cascade, clock, "gateway")
+    assert parent_of(conn, gateway) == db
+
+
+def test_late_upstream_incident_does_not_re_root(cascade, conn, clock):
+    """app 先开（组的根）、gateway 挂到 app 下；db 后开：不收编，只记疑似更上游根因。"""
+    app = open_on(conn, cascade, clock, "app")
+    clock.advance(60)
+    gateway = open_on(conn, cascade, clock, "gateway")
+    clock.advance(60)
+    db = open_on(conn, cascade, clock, "db")
+
+    assert (parent_of(conn, app), parent_of(conn, gateway), parent_of(conn, db)) == (None, app, None)
+    assert (m.SUSPECTED_UPSTREAM_ROOT, {"incident": db, "service": "db"}) in timeline(conn, app)
+    assert m.SUSPECTED_UPSTREAM_ROOT not in kinds(conn, gateway)  # 只记在组的根上
+    assert (m.POSSIBLE_ROOT_OF, {"incidents": [app]}) in timeline(conn, db)
+
+
+def test_most_upstream_candidate_wins_over_an_earlier_one(cascade, conn, clock):
+    app = open_on(conn, cascade, clock, "app")
+    clock.advance(60)
+    db = open_on(conn, cascade, clock, "db")  # 后开，不收编 app
+    clock.advance(60)
+    gateway = open_on(conn, cascade, clock, "gateway")
+    assert parent_of(conn, gateway) == db  # 候选 app 和 db 里取最上游的 db
+    assert parent_of(conn, app) is None
+
+
+@pytest.mark.parametrize(("minutes", "linked"), [(15, True), (15 + 1 / 60, False)])
+def test_link_window_boundary(cascade, conn, clock, minutes, linked):
+    db = open_on(conn, cascade, clock, "db")
+    clock.advance(minutes * 60)
+    app = open_on(conn, cascade, clock, "app")
+    assert parent_of(conn, app) == (db if linked else None)
+
+
+def test_resolved_upstream_incident_is_not_a_parent(cascade, conn, clock):
+    db = open_on(conn, cascade, clock, "db")
+    resolve_on(conn, cascade, clock, "db", starts_at=T0)
+    clock.advance(5 * 60)
+    cascade.tick()
+    assert incident(conn, db).status == "resolved"
+    app = open_on(conn, cascade, clock, "app")
+    assert parent_of(conn, app) is None
+
+
+def test_diamond_picks_the_earliest_of_equally_upstream_candidates(conn, clock):
+    graph = parse_graph({"version": 1, "link_window_minutes": 15,
+                         "depends_on": {"gateway": ["app1", "app2"], "app1": ["db"], "app2": ["db"]}})
+    engine = CorrelationEngine(conn, rulebooks(graph=graph), clock)
+    app2 = open_on(conn, engine, clock, "app2")
+    clock.advance(60)
+    open_on(conn, engine, clock, "app1")
+    clock.advance(60)
+    gateway = open_on(conn, engine, clock, "gateway")
+    assert parent_of(conn, gateway) == app2
+
+
+def test_locked_parent_still_takes_children_and_stays_acked(cascade, conn, clock):
+    db = open_on(conn, cascade, clock, "db")
+    svc = IncidentService(IncidentRepository(conn))
+    svc.ack(svc.get(db), actor="colin", now=clock.now())
+    app = open_on(conn, cascade, clock, "app")
+    assert parent_of(conn, app) == db
+    assert incident(conn, db).status == "ack"
+
+
+def test_service_outside_the_graph_is_never_linked(cascade, conn, clock):
+    open_on(conn, cascade, clock, "db")
+    other = open_on(conn, cascade, clock, "billing")
+    assert parent_of(conn, other) is None
+    assert m.POSSIBLE_ROOT_OF not in kinds(conn, other)
+
+
+def test_reopened_child_keeps_its_parent(cascade, conn, clock):
+    db = open_on(conn, cascade, clock, "db")
+    app = open_on(conn, cascade, clock, "app")
+    resolve_on(conn, cascade, clock, "app", starts_at=clock.now())
+    clock.advance(5 * 60)
+    cascade.tick()
+    assert incident(conn, app).status == "resolved"
+    clock.advance(60)
+    assert open_on(conn, cascade, clock, "app") == app  # 重开窗口内：同一个事件
+    assert parent_of(conn, app) == db
+    assert kinds(conn, app).count(m.LINKED_TO_PARENT) == 1
+
+
+def test_parent_waits_for_its_children_before_closing(cascade, conn, clock):
+    db = open_on(conn, cascade, clock, "db")
+    app_started = clock.now()
+    app = open_on(conn, cascade, clock, "app")
+    resolve_on(conn, cascade, clock, "db", starts_at=T0)
+    clock.advance(10 * 60)
+    cascade.tick()
+    assert incident(conn, db).status == "open"  # 静默期已满，但子事件 app 还没关闭
+
+    resolve_on(conn, cascade, clock, "app", starts_at=app_started)
+    clock.advance(5 * 60)
+    cascade.tick()  # 这一次 tick 先看 db（子事件还开着），再关 app
+    assert (incident(conn, app).status, incident(conn, db).status) == ("resolved", "open")
+    cascade.tick()
+    assert incident(conn, db).status == "resolved"
+
+
+def test_conservation_holds_through_a_cascade(cascade, conn, clock):
+    for service in ("db", "app", "gateway"):
+        open_on(conn, cascade, clock, service)
+        clock.advance(30)
+    c = assert_conserved(conn)
+    assert (c["attached"], c["pending"]) == (3, 0)

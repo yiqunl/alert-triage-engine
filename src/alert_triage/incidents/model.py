@@ -57,6 +57,11 @@ FLAPPING_CLEARED = "flapping_cleared"
 FLAPPING_PERSISTING = "flapping_persisting"  # 标记满过期时间仍在抖动：再提醒一次（根目录第 5 条）
 AWAITING_MANUAL_RESOLVE = "awaiting_manual_resolve"
 RECURRED_AS = "recurred_as"
+# 二级关联（根目录第 4 条）
+LINKED_TO_PARENT = "linked_to_parent"                # 子事件：挂到父事件 INC-x 下
+CHILD_LINKED = "child_linked"                        # 父事件：挂入子事件 INC-y
+SUSPECTED_UPSTREAM_ROOT = "suspected_upstream_root"  # 组的根：更上游的 INC-x 后开出，疑似根因，待确认（不换根）
+POSSIBLE_ROOT_OF = "possible_root_of"                # 后开出的上游事件：可能是这些组的根因
 
 # match_fingerprint 的四种结果：correlate 据此决定下一步
 ACTIVE = "active"            # 有未关闭的事件 -> 归入

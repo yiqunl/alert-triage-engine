@@ -12,7 +12,7 @@
   没有内存计时器：停机期间到期的，重启后第一次 tick() 就补处理。
 
 已实现：8a（第一条 firing 立即开事件）、8b 聚合阈值、resolved 的归属、8c 恢复确认、
-8d flapping 标记。二级关联在后面的增量。
+8d flapping 标记、二级关联（按依赖图挂父子，不做 re-root）。
 """
 
 from collections import defaultdict
@@ -267,6 +267,7 @@ class CorrelationEngine:
           在队列里的由 drain() 处理，这里不重复。每个指纹一个事务。
         - 8c：告警全部恢复、静默期已满的事件——没被锁就自动关闭；被锁（已 ack）就提醒人工确认关闭。
           静默期按事件的服务和告警名从关联规则里取（quiet_minutes）。每个事件一个事务。
+          还有未关闭子事件的父事件先不关（根目录第 7 条）。
         - 8d：已标记 flapping 的事件，取消标记或到期提醒（见 _tick_flapping）。
         """
         now = self._clock.now()
@@ -278,6 +279,9 @@ class CorrelationEngine:
         for incident in self._incidents.recovered_unresolved():
             labels = {"service": incident.service, "alertname": incident.alertname}
             if now - incident.recovered_at < settings_for(labels, rules).quiet:
+                continue
+            # 父事件等子事件全部关闭后再关（根目录第 7 条）；子事件关闭后的下一次 tick() 再判断
+            if self._incidents.unresolved_children(incident):
                 continue
             with transaction(self._conn):
                 if incident.manual_lock:
@@ -327,10 +331,11 @@ class CorrelationEngine:
                 reason = f"aggregation {aggregation['trigger']}: {aggregation['members']} members firing"
             return self._incidents.escalate(incident, severity, reason=reason, now=now)
 
-        # NEW，或 RECURRENCE（被人工关闭的事件复发：新开事件并互相注明）
+        # NEW，或 RECURRENCE（被人工关闭的事件复发：新开事件并互相注明）。
+        # 重开（REOPEN）的事件保留原来的父子关系，只有新开的事件才做二级关联。
         raw = alert.labels.get("severity")
         _, recognized = m.normalize_severity(raw)
-        return self._incidents.open(
+        incident = self._incidents.open(
             fingerprint=stored.fingerprint.fingerprint,
             service=alert.labels["service"],
             alertname=alert.labels["alertname"],
@@ -342,6 +347,36 @@ class CorrelationEngine:
             aggregation=aggregation,
             now=now,
         )
+        return self._link_cascade(incident, now)
+
+    # ---------- 二级关联（根目录第 4 条） ----------
+
+    def _link_cascade(self, incident: m.Incident, now: datetime) -> m.Incident:
+        """新开的事件按依赖图挂到上游的组下；没有可挂的父，就看它是不是已有组的疑似根因。
+
+        候选父事件：在它直接或间接依赖的服务上、未关闭、在 link_window 内开出的事件。
+        - 有候选：取最上游的（它依赖的服务里没有别的候选），同一层取最早开的；
+          候选本身是子事件时挂到它的父上——父子只有一层，parent_id 一律指向组的根。
+        - 没有候选：它自己是组的根。依赖它的服务上已有未关闭、在窗口内开出的组（根事件）时，
+          不收编它们（不做 re-root），只在两边时间线记"疑似更上游根因，待确认"。
+        """
+        graph = self._rulebooks["dependencies"].graph
+        since = now - graph.link_window
+        candidates = self._incidents.unresolved_for_services(graph.upstream_of(incident.service), since)
+        if candidates:
+            services = {c.service for c in candidates}
+            # 已按开出先后排序，所以第一个满足"最上游"的就是同一层里最早开的
+            top = next(c for c in candidates if not graph.upstream_of(c.service) & services)
+            parent = self._incidents.get(top.parent_id) if top.parent_id else top
+            return self._incidents.link_parent(incident, parent, graph_version=graph.version, now=now)
+
+        groups = [
+            g for g in self._incidents.unresolved_for_services(graph.downstream_of(incident.service), since)
+            if g.parent_id is None
+        ]
+        if groups:
+            self._incidents.note_suspected_root(incident, groups, now=now)
+        return incident
 
     def _resolved(self, stored: StoredAlert, settings: CorrelateSettings) -> object:
         """resolved 跟着它对应的 firing 走：归入那条 firing 所在的事件（即使事件已关闭）。

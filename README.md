@@ -215,6 +215,16 @@ cleared once no alert in the incident has fired more than once in the last 30 mi
 is still flapping after 60 minutes, the timeline records one reminder with how many repeats
 were held back. All three numbers are settings in `rules/correlate.toml`.
 
+**Cascades.** When a new incident opens on a service, the engine looks for open incidents
+on the services it depends on (directly or not, per `rules/dependencies.toml`) that opened
+within `link_window_minutes`. If there are any, the new incident becomes a child of the one
+furthest down the dependency chain, so a database outage plus the API and gateway alerts it
+causes show up as one group with the database as its root. Groups are one level deep:
+every child points at the group's root. The engine never re-roots: if the database incident
+opens *after* the gateway's, it stays a separate incident, and both timelines note that the
+database is a suspected root cause, waiting for a person to confirm. A root incident only
+closes after all of its children have closed.
+
 **Acknowledging locks the incident.** When someone acks an incident (or manually
 reopens one), it gets a `manual_lock`: automation can still add alerts, raise the
 severity, and mark recovery or flapping, but it can no longer change the incident's

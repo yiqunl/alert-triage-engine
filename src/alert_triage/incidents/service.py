@@ -168,6 +168,45 @@ class IncidentService:
         self._repo.update(updated, TimelineEntry(at=now, kind=kind, detail=detail or {}))
         return updated
 
+    # ---------- 二级关联（不改状态） ----------
+
+    def link_parent(self, child: Incident, parent: Incident, *, graph_version: int, now: datetime) -> Incident:
+        """把子事件挂到父事件下（根目录第 4 条），两边的时间线都记一条，同一事务。
+
+        父事件可以是被锁的：挂入子事件不改变父事件的归属和状态（第 14 条）。
+        """
+        updated = replace(child, parent_id=parent.id)
+        self._repo.update(
+            updated,
+            TimelineEntry(
+                at=now, kind=m.LINKED_TO_PARENT,
+                detail={"parent": parent.id, "root_service": parent.service, "graph_version": graph_version},
+            ),
+            others=((parent.id, TimelineEntry(
+                at=now, kind=m.CHILD_LINKED, detail={"child": child.id, "service": child.service},
+            )),),
+        )
+        return updated
+
+    def note_suspected_root(self, upstream: Incident, roots: list[Incident], *, now: datetime) -> None:
+        """不做 re-root：更上游的事件后开出时，只在已有组的根上记"疑似更上游根因，待确认"，
+        新事件上记它可能是哪些组的根因。不改任何事件的父子关系。"""
+        self._repo.append_many((
+            *((root.id, TimelineEntry(
+                at=now, kind=m.SUSPECTED_UPSTREAM_ROOT,
+                detail={"incident": upstream.id, "service": upstream.service},
+            )) for root in roots),
+            (upstream.id, TimelineEntry(
+                at=now, kind=m.POSSIBLE_ROOT_OF, detail={"incidents": [r.id for r in roots]},
+            )),
+        ))
+
+    def unresolved_for_services(self, services: frozenset[str], opened_since: datetime) -> list[Incident]:
+        return self._repo.unresolved_for_services(services, opened_since)
+
+    def unresolved_children(self, incident: Incident) -> int:
+        return self._repo.unresolved_children(incident.id)
+
     def flapping_incidents(self) -> list[Incident]:
         """已标记 flapping 的事件（含已关闭的）。"""
         return self._repo.flapping()

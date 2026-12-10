@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 from alert_triage.clock import FakeClock
 from alert_triage.correlate.engine import CorrelationEngine
+from alert_triage.correlate.dependencies import load_graph
 from alert_triage.correlate.rules import load_rules as load_correlate_rules
 from alert_triage.fingerprint.compute import fingerprint
 from alert_triage.fingerprint.rules import load_rules as load_fingerprint_rules
@@ -34,7 +35,10 @@ T0 = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
 
 def run(count: int) -> float:
     fp_rules = load_fingerprint_rules(RULES / "fingerprint.toml")
-    rulebooks = {"correlate": SimpleNamespace(rules=load_correlate_rules(RULES / "correlate.toml"))}
+    rulebooks = {
+        "correlate": SimpleNamespace(rules=load_correlate_rules(RULES / "correlate.toml")),
+        "dependencies": SimpleNamespace(graph=load_graph(RULES / "dependencies.toml")),
+    }
     with tempfile.TemporaryDirectory() as tmp:
         conn = connect(str(Path(tmp) / "bench.db"))
         clock = FakeClock(T0)

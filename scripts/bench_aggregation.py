@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 from alert_triage.clock import FakeClock
 from alert_triage.correlate.engine import CorrelationEngine
+from alert_triage.correlate.dependencies import load_graph
 from alert_triage.correlate.rules import parse_rules
 from alert_triage.fingerprint.compute import fingerprint
 from alert_triage.fingerprint.rules import load_rules
@@ -56,7 +57,11 @@ def run(batches: int, flap: bool) -> float:
     with tempfile.TemporaryDirectory() as tmp:
         conn = connect(str(Path(tmp) / "bench.db"))
         clock = FakeClock(T0)
-        engine = CorrelationEngine(conn, {"correlate": SimpleNamespace(rules=CORRELATE_RULES)}, clock)
+        rulebooks = {
+            "correlate": SimpleNamespace(rules=CORRELATE_RULES),
+            "dependencies": SimpleNamespace(graph=load_graph(RULES / "dependencies.toml")),
+        }
+        engine = CorrelationEngine(conn, rulebooks, clock)
         repo = AlertRepository(conn)
         start = time.perf_counter()
         for b in range(batches):
