@@ -1,7 +1,7 @@
 """事件模型：状态、严重度、时间线条目。"""
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 Status = Literal["open", "ack", "resolved"]
@@ -19,6 +19,10 @@ SEVERITY_ORDER = ("info", "warning", "high", "critical")
 
 SYSTEM = "system"  # 自动操作的 actor
 
+# resolved 之后同一指纹再次触发，多久以内算"复发"（重开或关联），超过则是全新的事件。
+# 默认值；correlate 从规则文件读取实际值。
+DEFAULT_REOPEN_WINDOW = timedelta(minutes=30)
+
 # 时间线条目类型
 OPENED = "opened"
 ALERTS_ATTACHED = "alerts_attached"
@@ -31,6 +35,14 @@ RECOVERED = "recovered"
 RECOVERY_CLEARED = "recovery_cleared"
 FLAPPING_MARKED = "flapping_marked"
 FLAPPING_CLEARED = "flapping_cleared"
+AWAITING_MANUAL_RESOLVE = "awaiting_manual_resolve"
+RECURRED_AS = "recurred_as"
+
+# match_fingerprint 的四种结果：correlate 据此决定下一步
+ACTIVE = "active"            # 有未关闭的事件 -> 归入
+REOPEN = "reopen"            # 重开窗口内、未加锁的已关闭事件 -> 自动重开再归入
+RECURRENCE = "recurrence"    # 重开窗口内、加锁的已关闭事件 -> 新建事件并互相注明
+NEW = "new"                  # 没有事件，或已超过重开窗口 -> 新建事件
 
 
 class InvalidTransition(ValueError):
@@ -73,3 +85,9 @@ class Incident:
     @property
     def display_id(self) -> str:
         return f"INC-{self.id}"
+
+
+@dataclass(frozen=True)
+class FingerprintMatch:
+    kind: str  # ACTIVE / REOPEN / RECURRENCE / NEW
+    incident: Incident | None = None  # NEW 时为 None；RECURRENCE 时是被复发的原事件

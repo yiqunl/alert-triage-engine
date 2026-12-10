@@ -22,8 +22,17 @@ class IncidentRepository:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
 
-    def create(self, incident: Incident, entry: TimelineEntry) -> Incident:
-        """新建事件并写第一条时间线，返回带 id 的事件。"""
+    def create(
+        self,
+        incident: Incident,
+        entry: TimelineEntry,
+        original_entry: TimelineEntry | None = None,
+    ) -> Incident:
+        """新建事件并写第一条时间线，返回带 id 的事件。
+
+        复发时（incident.recurrence_of 有值）同时在原事件的时间线追加 original_entry，
+        detail 里补上新事件的 id。两边在同一个事务里，不会只注明一边。
+        """
         with self._conn:
             cursor = self._conn.execute(
                 """
@@ -47,6 +56,9 @@ class IncidentRepository:
             )
             created = replace(incident, id=cursor.lastrowid)
             self._insert_entry(created.id, entry)
+            if original_entry is not None:
+                linked = replace(original_entry, detail={**original_entry.detail, "incident": created.id})
+                self._insert_entry(incident.recurrence_of, linked)
         return created
 
     def update(self, incident: Incident, entry: TimelineEntry) -> None:
@@ -68,6 +80,18 @@ class IncidentRepository:
         """只追加时间线，不改事件（例如归入告警）。"""
         with self._conn:
             self._insert_entry(incident_id, entry)
+
+    def latest_for_fingerprint(self, fingerprint: str) -> Incident | None:
+        """同一指纹可能有多个事件（复发、拆分）：优先取未关闭的，其次取最新的。"""
+        row = self._conn.execute(
+            """
+            SELECT * FROM incidents WHERE fingerprint = ?
+            ORDER BY status = 'resolved', id DESC
+            LIMIT 1
+            """,
+            (fingerprint,),
+        ).fetchone()
+        return _to_incident(row) if row else None
 
     def get(self, incident_id: int) -> Incident | None:
         row = self._conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()

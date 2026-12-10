@@ -10,7 +10,7 @@
 """
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from alert_triage.incidents import model as m
 from alert_triage.incidents.model import Incident, TimelineEntry
@@ -52,9 +52,32 @@ class IncidentService:
         detail = {"severity": severity, "fingerprint_rule": list(fingerprint_rule)}
         if correlate_rule:
             detail["correlate_rule"] = list(correlate_rule)
+        original_entry = None
         if recurrence_of:
+            # 复发：新事件注明"复发自"，原事件同时追加"复发为"（同一事务）
             detail["recurrence_of"] = recurrence_of
-        return self._repo.create(incident, TimelineEntry(at=now, kind=m.OPENED, detail=detail))
+            original_entry = TimelineEntry(at=now, kind=m.RECURRED_AS)
+        return self._repo.create(
+            incident, TimelineEntry(at=now, kind=m.OPENED, detail=detail), original_entry
+        )
+
+    def match_fingerprint(
+        self, fingerprint: str, *, now: datetime, reopen_window: timedelta = m.DEFAULT_REOPEN_WINDOW
+    ) -> m.FingerprintMatch:
+        """新告警到来时，告诉 correlate 这个指纹该归入、重开、关联复发，还是新建。
+
+        重开窗口包含边界：resolved 后恰好 reopen_window 时仍算复发。
+        """
+        incident = self._repo.latest_for_fingerprint(fingerprint)
+        if incident is None:
+            return m.FingerprintMatch(m.NEW)
+        if incident.status != "resolved":
+            return m.FingerprintMatch(m.ACTIVE, incident)
+        if now - incident.resolved_at > reopen_window:
+            return m.FingerprintMatch(m.NEW)
+        # 人已确认关闭（可能写了 RCA）的事件不自动重开，复发是新的事件
+        kind = m.RECURRENCE if incident.manual_lock else m.REOPEN
+        return m.FingerprintMatch(kind, incident)
 
     def attach_alerts(self, incident: Incident, *, count: int, members: int, now: datetime) -> None:
         """记录一批告警归入事件。批量归入只记一条（背压，根目录第 9 条）。"""
@@ -95,6 +118,26 @@ class IncidentService:
         updated = replace(incident, recovered_at=None)
         self._repo.update(updated, TimelineEntry(at=now, kind=m.RECOVERY_CLEARED))
         return updated
+
+    def await_manual_resolve(self, incident: Incident, *, now: datetime) -> bool:
+        """被锁的事件告警已全部恢复：提醒人工确认关闭，不改状态。
+
+        每次恢复只提醒一次：本次恢复（recovered_at）之后已经提醒过就什么都不做。
+        恢复后又 firing、再次恢复，recovered_at 会更新，所以会再提醒一次。
+        返回是否新写了提醒，notify 据此决定要不要发通知。
+        """
+        if not incident.manual_lock or incident.status == "resolved" or incident.recovered_at is None:
+            raise ValueError(
+                f"{incident.display_id}: only a locked, unresolved, recovered incident awaits manual resolve"
+            )
+        already = any(
+            e.kind == m.AWAITING_MANUAL_RESOLVE and e.at >= incident.recovered_at
+            for e in self._repo.timeline(incident.id)
+        )
+        if already:
+            return False
+        self._repo.append(incident.id, TimelineEntry(at=now, kind=m.AWAITING_MANUAL_RESOLVE))
+        return True
 
     def set_flapping(self, incident: Incident, flapping: bool, *, now: datetime) -> Incident:
         if incident.flapping == flapping:

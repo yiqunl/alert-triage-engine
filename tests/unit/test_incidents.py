@@ -272,3 +272,161 @@ def test_failed_create_leaves_no_incident(svc, repo, conn, monkeypatch):
     with pytest.raises(sqlite3.OperationalError):
         open_incident(svc)
     assert conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 0
+
+
+# ---------- 按指纹查找：归入 / 重开 / 复发 / 新建 ----------
+
+WINDOW = timedelta(minutes=30)
+
+
+def resolved_incident(svc, *, locked, at_minute=10, **overrides):
+    incident = open_incident(svc, **overrides)
+    if locked:
+        incident = svc.ack(incident, actor="colin", now=at(1))
+        return svc.resolve(incident, actor="colin", now=at(at_minute))
+    return svc.auto_resolve(incident, now=at(at_minute))
+
+
+def match(svc, now, fingerprint="fp-checkout-latency"):
+    return svc.match_fingerprint(fingerprint, now=now, reopen_window=WINDOW)
+
+
+def test_unknown_fingerprint_is_new(svc):
+    assert match(svc, T0) == m.FingerprintMatch(m.NEW)
+
+
+@pytest.mark.parametrize("ack", [False, True])
+def test_open_or_acked_incident_is_active(svc, ack):
+    incident = open_incident(svc)
+    if ack:
+        incident = svc.ack(incident, actor="colin", now=at(1))
+    assert match(svc, at(5)) == m.FingerprintMatch(m.ACTIVE, incident)
+
+
+def test_unlocked_resolved_within_window_is_reopen(svc):
+    incident = resolved_incident(svc, locked=False)
+    assert match(svc, at(10 + 29)) == m.FingerprintMatch(m.REOPEN, incident)
+
+
+def test_locked_resolved_within_window_is_recurrence(svc):
+    incident = resolved_incident(svc, locked=True)
+    assert match(svc, at(10 + 29)) == m.FingerprintMatch(m.RECURRENCE, incident)
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_window_boundary_is_inclusive(svc, locked):
+    incident = resolved_incident(svc, locked=locked)
+    exactly = at(10) + WINDOW
+    assert match(svc, exactly).incident == incident
+    assert match(svc, exactly + timedelta(microseconds=1)) == m.FingerprintMatch(m.NEW)
+
+
+def test_default_window_is_30_minutes(svc):
+    incident = resolved_incident(svc, locked=False)
+    assert svc.match_fingerprint(incident.fingerprint, now=at(40)).kind == m.REOPEN
+    assert svc.match_fingerprint(incident.fingerprint, now=at(41)).kind == m.NEW
+
+
+def test_other_fingerprints_do_not_match(svc):
+    open_incident(svc)
+    assert match(svc, at(1), fingerprint="fp-other") == m.FingerprintMatch(m.NEW)
+
+
+def test_unresolved_incident_wins_over_newer_resolved_one(svc, repo):
+    # 例如拆分后：旧事件仍 open，新事件已关闭；新告警应归入仍未关闭的那个
+    still_open = open_incident(svc)
+    resolved_incident(svc, locked=False)
+    assert match(svc, at(15)) == m.FingerprintMatch(m.ACTIVE, repo.get(still_open.id))
+
+
+def test_latest_resolved_incident_is_used(svc):
+    resolved_incident(svc, locked=False, at_minute=5)
+    newer = resolved_incident(svc, locked=True, at_minute=20)
+    assert match(svc, at(25)) == m.FingerprintMatch(m.RECURRENCE, newer)
+
+
+# ---------- 复发：两边互相注明 ----------
+
+def test_recurrence_is_linked_on_both_timelines(svc, repo):
+    original = resolved_incident(svc, locked=True)
+    found = match(svc, at(20))
+    assert found.kind == m.RECURRENCE
+    new = open_incident(svc, recurrence_of=found.incident.id, now=at(20))
+
+    assert repo.timeline(new.id)[0].detail["recurrence_of"] == original.id
+    last = repo.timeline(original.id)[-1]
+    assert (last.kind, last.at, last.detail) == (m.RECURRED_AS, at(20), {"incident": new.id})
+    # 原事件状态不变，仍然是人工关闭的
+    assert repo.get(original.id).status == "resolved"
+    # 新事件开出后，它成为这个指纹的当前事件
+    assert match(svc, at(21)) == m.FingerprintMatch(m.ACTIVE, new)
+
+
+def test_failed_recurrence_link_writes_neither_side(svc, repo, conn, monkeypatch):
+    original = resolved_incident(svc, locked=True)
+    calls = []
+    real_insert = repo._insert_entry
+
+    def fail_on_second(incident_id, entry):
+        calls.append(incident_id)
+        if len(calls) == 2:  # 第二次写入（原事件的"复发为"）时失败
+            raise sqlite3.OperationalError("disk I/O error")
+        real_insert(incident_id, entry)
+
+    monkeypatch.setattr(repo, "_insert_entry", fail_on_second)
+    with pytest.raises(sqlite3.OperationalError):
+        open_incident(svc, recurrence_of=original.id, now=at(20))
+    monkeypatch.undo()
+    assert conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 1
+    assert kinds(repo, original)[-1] == m.RESOLVED
+
+
+# ---------- 待人工确认关闭 ----------
+
+def acked_and_recovered(svc, recovered_minute=10):
+    acked = svc.ack(open_incident(svc), actor="colin", now=at(1))
+    return svc.mark_recovered(acked, now=at(recovered_minute))
+
+
+def test_reminder_is_written_once_per_recovery(svc, repo):
+    incident = acked_and_recovered(svc)
+    assert svc.await_manual_resolve(incident, now=at(15)) is True
+    assert svc.await_manual_resolve(incident, now=at(16)) is False
+    assert kinds(repo, incident).count(m.AWAITING_MANUAL_RESOLVE) == 1
+    assert repo.get(incident.id).status == "ack"  # 只提醒，不关闭
+
+
+def test_reminder_repeats_after_a_new_recovery(svc, repo):
+    incident = acked_and_recovered(svc)
+    svc.await_manual_resolve(incident, now=at(15))
+    incident = svc.clear_recovered(incident, now=at(20))  # 又 firing 了
+    incident = svc.mark_recovered(incident, now=at(25))  # 再次恢复
+    assert svc.await_manual_resolve(incident, now=at(30)) is True
+    assert kinds(repo, incident).count(m.AWAITING_MANUAL_RESOLVE) == 2
+
+
+def test_manually_reopened_incident_also_awaits_manual_resolve(svc):
+    resolved = svc.auto_resolve(open_incident(svc), now=at(5))
+    reopened = svc.manual_reopen(resolved, actor="colin", now=at(10))
+    recovered = svc.mark_recovered(reopened, now=at(20))
+    assert svc.await_manual_resolve(recovered, now=at(25)) is True
+
+
+def test_human_can_resolve_after_reminder(svc, repo):
+    incident = acked_and_recovered(svc)
+    svc.await_manual_resolve(incident, now=at(15))
+    resolved = svc.resolve(incident, actor="colin", now=at(40))
+    assert resolved.status == "resolved"
+    assert kinds(repo, incident)[-2:] == [m.AWAITING_MANUAL_RESOLVE, m.RESOLVED]
+
+
+@pytest.mark.parametrize("case", ["unlocked", "not_recovered", "resolved"])
+def test_reminder_only_for_locked_unresolved_recovered(svc, case):
+    if case == "unlocked":
+        incident = svc.mark_recovered(open_incident(svc), now=at(5))
+    elif case == "not_recovered":
+        incident = svc.ack(open_incident(svc), actor="colin", now=at(1))
+    else:
+        incident = svc.resolve(acked_and_recovered(svc), actor="colin", now=at(20))
+    with pytest.raises(ValueError, match="awaits manual resolve"):
+        svc.await_manual_resolve(incident, now=at(30))
