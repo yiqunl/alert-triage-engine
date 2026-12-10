@@ -1,0 +1,27 @@
+# 关联规则：控制关联引擎的参数。
+#
+# 结构和 fingerprint.toml 相同：每条规则有 id、version、priority、scope，
+# 在 scope 匹配告警的规则中取 priority 最大的一条；事件会记录命中的规则 id 和 version。
+# 修改规则时必须把 version 加一；同一个 version 加载过后内容不能再变，version 也不能回退。
+#
+# 和指纹规则的不同：服务规则里没写的参数，取全局规则的值。所以全局规则必须写全所有参数，
+# 服务规则只写想覆盖的那几项。
+
+# 默认规则：所有参数的默认值。
+[[rules]]
+id = "default"
+version = 1
+priority = 0
+scope = { global = true }
+# 事件 resolved 之后，同一指纹在这个时间内再次 firing：重开原事件（被人工关闭的事件则新建并关联）；
+# 超过这个时间：新建事件。
+reopen_window_minutes = 30
+
+# 服务规则示例（取消注释即可使用）：checkout-api 的事件 2 小时内复发都算同一个事件。
+#
+# [[rules]]
+# id = "checkout-long-reopen"
+# version = 1
+# priority = 10
+# scope = { service = "checkout-api" }
+# reopen_window_minutes = 120

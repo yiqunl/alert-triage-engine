@@ -42,7 +42,7 @@ def build_router(clock: Clock) -> APIRouter:
 async def _ingest(request: Request, source: str, parse: Parser, clock: Clock) -> dict:
     repo: AlertRepository = request.app.state.repo
     # 整个请求用同一份规则：处理中途重新加载规则，也不会让同一批告警用上两套规则
-    rules = request.app.state.rules.rules
+    rules = request.app.state.rulebooks["fingerprint"].rules
     try:
         body = json.loads(await request.body())
         parsed = parse(body, source, clock)

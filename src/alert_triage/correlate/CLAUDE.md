@@ -44,8 +44,12 @@
   重开窗口 30 分钟。
 - "活跃"只看状态：firing 且之后没有收到 resolved。发送方失联时事件保持 open
   （宁可多开，不静默吞掉，根目录第 5 条）。
-- 参数放在 `rules/correlate.toml`，格式与指纹规则相同
-  （id / version / priority / scope），复用同一套校验和选择逻辑。
+- 参数放在 `rules/correlate.toml`（`correlate/rules.py`），格式与指纹规则相同
+  （id / version / priority / scope），公共部分在 `alert_triage/rulebase.py`：同一套校验、
+  选规则、版本号保护和重新加载（`POST /rules/correlate/reload`）。
+  不同点：**服务规则里没写的参数取全局规则的值**，只回退到全局规则、不在服务规则之间层层继承；
+  所以全局规则必须写全所有参数。每个增量只加当时用得到的参数。
+  事件记录的是选中的规则（可能是服务规则，即使它的参数全部来自全局规则）。
 
 ## 二级关联（根目录第 4 条，单独一个增量）
 

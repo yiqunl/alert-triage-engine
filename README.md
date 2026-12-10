@@ -130,8 +130,18 @@ the same rule. Changing a rule without bumping its version, or lowering a versio
 rejected, even after a restart. The service also refuses to start with an invalid file. The active
 rules are listed in `GET /health`.
 
-> The reload endpoint has no authentication. It is meant for the demo; a production
-> deployment must put it behind auth.
+### Correlation settings
+
+`rules/correlate.toml` (path from `ALERT_TRIAGE_CORRELATE_RULES`) uses the same rule
+structure: `id`, `version`, `priority` and `scope`, the same selection and the same version
+rules. It holds the correlation engine's settings, for now `reopen_window_minutes`: how long
+after an incident is resolved a recurrence reopens it instead of opening a new one. A
+service rule only needs the settings it overrides; anything it leaves out comes from the
+global rule, which must set them all. Reload it with
+`curl -X POST http://localhost:8000/rules/correlate/reload`.
+
+> The reload endpoints have no authentication. They are meant for the demo; a production
+> deployment must put them behind auth.
 
 ## Incident lifecycle
 

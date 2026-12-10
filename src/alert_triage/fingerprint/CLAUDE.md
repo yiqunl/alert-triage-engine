@@ -19,6 +19,8 @@ correlate 聚合。指纹管归类，明细管定位（根目录第 1 条）。�
 - **算指纹**：`fingerprint(alert, rules) -> FingerprintResult(fingerprint, rule_id, rule_version)`。
   选中的 labels 按 key 排序后做 SHA-256；`service` 和 `alertname` 无论规则怎么写都参与，
   指纹不会跨服务、跨告警名合并。
+- **规则的公共部分**（scope、priority、规则集校验、选规则、版本号保护、重新加载）在
+  `alert_triage/rulebase.py`，和关联规则共用；本模块只定义 include / exclude 字段。
 - **重新加载**：先完整校验新文件，通过才整体替换；失败则保留旧规则并报出原因。
 - **版本号保护**：同一个 `(id, version)` 一旦加载过，内容就不能再变（priority、scope、
   include/exclude 都算内容），要改必须升版本号；版本号只能往上走，删掉的规则加回来也不能

@@ -102,3 +102,29 @@ def test_app_refuses_to_start_when_version_content_changed(tmp_path, rules_file)
     rules_file.write_text(GLOBAL_ONLY.replace('["pod"]', '["pod", "host"]'), encoding="utf-8")
     with pytest.raises(RuleError, match="different content"):
         create_app(db_path=db, clock=FakeClock(NOW), rules_path=str(rules_file))
+
+
+# ---------- 关联规则 ----------
+
+def test_health_shows_correlate_rules(client):
+    assert client.get("/health").json()["correlate_rules"] == [
+        {"id": "default", "version": 1, "priority": 0}
+    ]
+
+
+def test_correlate_rules_reload(client, tmp_path):
+    response = client.post("/rules/correlate/reload")
+    assert response.status_code == 200
+    assert response.json() == {"active_rules": [{"id": "default", "version": 1, "priority": 0}]}
+
+
+def test_unknown_rule_kind_is_404(client):
+    assert client.post("/rules/burnrate/reload").status_code == 404
+
+
+def test_app_refuses_to_start_with_invalid_correlate_rules(tmp_path, rules_file):
+    bad = tmp_path / "correlate.toml"
+    bad.write_text('[[rules]]\nid = "default"\nversion = 1\npriority = 0\nscope = { global = true }\n',
+                   encoding="utf-8")
+    with pytest.raises(RuleError, match="must set every setting"):
+        create_app(db_path=str(tmp_path / "a.db"), rules_path=str(rules_file), correlate_rules_path=str(bad))
