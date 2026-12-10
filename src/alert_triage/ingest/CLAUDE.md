@@ -4,11 +4,11 @@
 
 ## 职责
 
-- 提供 `POST /alerts` 接口。请求体：`{source, source_format, payload}`。
-- 支持两种 `source_format`，都转成内部告警模型（根目录规则第 0 条）：
-  - `alertmanager`：Prometheus Alertmanager webhook，逐条取 `payload.alerts[]`；
-    外层的 receiver / groupLabels / commonLabels 不保留。
-  - `generic`：扁平 JSON。`service` -> `labels.service`，`metric` -> `labels.alertname`，
+- 按格式分接口，来源放在 URL 的 `source` 参数里，请求体就是发送方的原始 JSON
+  （真实的 Alertmanager 只会原样 POST webhook，不能要求它包一层）：
+  - `POST /alerts/alertmanager?source=<名字>`：Prometheus Alertmanager webhook，
+    逐条取 `alerts[]`；外层的 receiver / groupLabels / commonLabels 不保留。
+  - `POST /alerts/generic?source=<名字>`（在 alertmanager 流程测试通过后再做）：扁平 JSON。`service` -> `labels.service`，`metric` -> `labels.alertname`，
     `priority` P1–P4 -> `labels.severity`（critical/high/warning/info），`tags` 合并进
     `labels`，`message` -> `annotations.summary`，`occurred_at`（Unix 秒）-> `startsAt`，
     `state` triggered/resolved -> `status` firing/resolved。
@@ -18,6 +18,13 @@
   时间戳在未来超过容忍值 -> `clock_suspect`；早于"现在 - 迟到上限" -> `late`。
 - 先落库，再交给下游；落库失败时向调用方返回错误，不吞掉。
 - 维护计数器：received、accepted、duplicate、rejected（守恒不变量的入口部分）。
+
+两种格式只在"转换"这一步不同；从判重开始走同一套逻辑。
+
+## 开发顺序
+
+先完整做通 alertmanager 流程（转换 -> 判重 -> 落库 -> 接口），测试全绿后再加 generic，
+两者不混在同一个增量里。
 
 ## 不做
 

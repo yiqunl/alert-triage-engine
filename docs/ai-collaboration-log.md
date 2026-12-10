@@ -105,3 +105,14 @@
 - **发现方式**：Colin 关于时钟漂移的提问（见"Colin 的建议"第 5 条）。
 - **修正**：`SystemClock` 记住上一次返回的时间；系统时间比它早时返回上一次的值，
   保证引擎时间只增不减。
+
+### 3. 接入请求格式无法对接真实的 Alertmanager（2026-12-09）
+
+- **错误**：AI 设计的接入接口要求请求体外面包一层 `{source, source_format, payload}`。
+  真实的 Prometheus Alertmanager 只会把原始 webhook JSON 原样 POST 到配置的 URL，
+  不会包这一层，按原设计无法直接对接 Prometheus。
+- **发现方式**：Colin 提出先单独做通 Prometheus 流程、不和 generic 混在一起；
+  AI 在拆分实现步骤时意识到包装层与真实发送方不兼容。
+- **修正**：按格式分接口（`/alerts/alertmanager`、`/alerts/generic`），来源放在 URL 的
+  `source` 参数里，请求体保持发送方原样。Alertmanager 只需在 `webhook_configs` 里配置 URL。
+- **教训**：设计接口时要先确认真实发送方能发什么，而不是假设对方会配合我们的格式。
