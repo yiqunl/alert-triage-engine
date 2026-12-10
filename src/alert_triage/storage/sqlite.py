@@ -4,6 +4,7 @@
 """
 
 import sqlite3
+from datetime import datetime
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS alerts (
@@ -31,13 +32,63 @@ CREATE TABLE IF NOT EXISTS ingest_counters (
     value  INTEGER NOT NULL,
     PRIMARY KEY (source, name)
 );
+
+-- 事件。时间都是处理时间（来自 Clock），UTC。
+CREATE TABLE IF NOT EXISTS incidents (
+    id                       INTEGER PRIMARY KEY AUTOINCREMENT,  -- 对外显示为 INC-<id>
+    fingerprint              TEXT    NOT NULL,
+    service                  TEXT    NOT NULL,  -- 指纹里必有的两个标签，冗余存一份，
+    alertname                TEXT    NOT NULL,  -- 方便展示和通知路由
+    status                   TEXT    NOT NULL CHECK (status IN ('open', 'ack', 'resolved')),
+    severity                 TEXT    NOT NULL,  -- 当前严重度，只升不降
+    manual_lock              INTEGER NOT NULL DEFAULT 0,
+    flapping                 INTEGER NOT NULL DEFAULT 0,
+    opened_at                TEXT    NOT NULL,
+    acked_at                 TEXT,
+    resolved_at              TEXT,
+    recovered_at             TEXT,              -- 所有告警都恢复的时刻；仍有 firing 时为空
+    -- 命中的规则（根目录第 13 条），开事件时写入，之后不改
+    fingerprint_rule_id      TEXT    NOT NULL,
+    fingerprint_rule_version INTEGER NOT NULL,
+    correlate_rule_id        TEXT,
+    correlate_rule_version   INTEGER,
+    parent_id                INTEGER REFERENCES incidents(id),  -- 二级关联的父事件
+    recurrence_of            INTEGER REFERENCES incidents(id)   -- 被锁事件关闭后复发时指向原事件
+);
+-- 不加"同一指纹只能有一个未关闭事件"的唯一约束：拆分会产生两个同指纹的未关闭事件
+CREATE INDEX IF NOT EXISTS incidents_by_fingerprint ON incidents (fingerprint, status);
+
+-- 事件时间线：只追加，repository 不提供修改和删除。
+CREATE TABLE IF NOT EXISTS incident_timeline (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,  -- 同一时刻多条记录时决定先后
+    incident_id INTEGER NOT NULL REFERENCES incidents(id),
+    at          TEXT    NOT NULL,  -- 处理时间
+    kind        TEXT    NOT NULL,
+    actor       TEXT    NOT NULL,  -- 'system' 或操作人
+    detail      TEXT    NOT NULL   -- JSON
+);
+CREATE INDEX IF NOT EXISTS timeline_by_incident ON incident_timeline (incident_id, id);
 """
 
 
+def to_db_time(value: datetime) -> str:
+    """时间统一存成固定精确到微秒的 ISO 字符串，保证字符串比较（UNIQUE、MAX）与时间先后一致。"""
+    return value.isoformat(timespec="microseconds")
+
+
+def from_db_time(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
 def connect(path: str) -> sqlite3.Connection:
-    """打开数据库、开启 WAL、确保表存在。"""
+    """打开数据库、开启 WAL 和外键检查、确保表存在。"""
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")  # SQLite 默认不检查外键，每个连接都要打开
     conn.execute("PRAGMA journal_mode=WAL")  # 内存数据库会忽略，返回 memory
+    # WAL 模式下 NORMAL 是 SQLite 官方推荐搭配：不再每次提交都 fsync。
+    # 程序崩溃不丢数据；整机断电可能丢最近一小段已提交的数据（数据库不会损坏）。
+    # 实测写入能力约提升 7 倍（scripts/bench_ingest.py）。取舍见 design-journal。
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(SCHEMA)
     return conn
