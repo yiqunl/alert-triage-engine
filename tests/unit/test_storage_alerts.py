@@ -135,6 +135,19 @@ def test_counters_are_split_by_source(repo):
     assert repo.counters() == {"received": 3, "accepted": 1, "duplicate": 1, "rejected": 1}
 
 
+def test_counters_by_source_lists_every_source(repo):
+    repo.save(make_alert(source="east"))
+    repo.record_rejection("west")
+    assert repo.counters_by_source() == {
+        "east": {"received": 1, "accepted": 1, "duplicate": 0, "rejected": 0},
+        "west": {"received": 1, "accepted": 0, "duplicate": 0, "rejected": 1},
+    }
+
+
+def test_counters_by_source_is_empty_when_no_traffic(repo):
+    assert repo.counters_by_source() == {}
+
+
 def test_mixed_traffic_keeps_counters_consistent(repo, conn):
     a = make_alert()
     b = make_alert(label_hash=label_hash({**LABELS, "pod": "p2"}))

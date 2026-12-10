@@ -29,7 +29,43 @@ pytest
 
 ## Running the service
 
-_Coming soon (Docker Compose)._
+```bash
+uvicorn alert_triage.app:create_app --factory --port 8000
+```
+
+The SQLite database path comes from `ALERT_TRIAGE_DB` (default `alert_triage.db`);
+tables are created on startup. Docker Compose is coming soon.
+
+### Sending alerts from Prometheus Alertmanager
+
+The ingest endpoint accepts Alertmanager's webhook body as-is. Point a receiver at it
+and name the source in the query string:
+
+```yaml
+receivers:
+  - name: alert-triage
+    webhook_configs:
+      - url: http://localhost:8000/alerts/alertmanager?source=prom-prod-east
+```
+
+Or send the sample payload by hand:
+
+```bash
+curl -X POST "http://localhost:8000/alerts/alertmanager?source=prom-prod-east" \
+     -H "Content-Type: application/json" \
+     --data @tests/fixtures/alertmanager_webhook.json
+```
+
+Each alert in the response is `accepted`, `duplicate` (same source, labels, `startsAt`
+and status as before), or `rejected` with a reason. Per-source counters are at
+`GET /health`.
+
+| Status | Meaning |
+|---|---|
+| 200 | Request processed; see per-alert outcomes |
+| 400 | Body is not valid JSON or not an Alertmanager webhook |
+| 422 | `source` query parameter missing |
+| 500 | Storage failed; safe to retry, already-stored alerts come back as `duplicate` |
 
 ## Scenarios
 

@@ -96,6 +96,16 @@ class AlertRepository:
             result[row["name"]] = row["total"]
         return result
 
+    def counters_by_source(self) -> dict[str, dict[str, int]]:
+        """每个来源各自的接入计数。"""
+        result: dict[str, dict[str, int]] = {}
+        for row in self._conn.execute(
+            "SELECT source, name, value FROM ingest_counters ORDER BY source"
+        ):
+            result.setdefault(row["source"], dict.fromkeys(COUNTER_NAMES, 0))
+            result[row["source"]][row["name"]] = row["value"]
+        return result
+
     def get(
         self, source: str, label_hash: str, starts_at: datetime, status: str
     ) -> StoredAlert | None:
