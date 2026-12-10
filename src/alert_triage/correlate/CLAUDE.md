@@ -1,4 +1,4 @@
-# correlate 模块（草稿，待 Colin 确认标 ★ 的问题）
+# correlate 模块
 
 关联引擎：决定每条已接收的告警去哪里——归入事件、阻尼中待定、还是被抑制。
 它只做"决定"，事件本身（状态机、时间线、manual_lock）归 incidents 模块。
@@ -19,7 +19,14 @@
 
 ## 一级关联（根目录第 3、8、10 条）
 
-- 同一指纹、有未关闭的事件 -> 归入该事件；没有 -> 按第 8 条决定是否开事件。
+- 先调 incidents 的 `match_fingerprint(fingerprint, now, reopen_window)`，按结果处理：
+  - ACTIVE：归入该事件（被锁的也照常归入，根目录第 14 条）。
+  - REOPEN：firing 时重开该事件再归入（时间线记 "reopened"）。
+  - RECURRENCE：被锁事件已人工关闭，不重开；新开事件并标 `recurrence_of`，两边时间线互相注明。
+  - NEW：按第 8 条决定是否开事件。
+  REOPEN、RECURRENCE、NEW 只由 firing 触发；只有 resolved 的告警不开也不重开事件。
+- **开事件时的严重度**：用 incidents 的 `normalize_severity()` 把告警的 severity 标签转成
+  P1–P4；不认识或缺失按 P3，并在 "opened" 时间线里记下原值。
 - **8a 默认**：没有聚合规则的告警，第一条 firing 就开事件。
 - **8b 聚合阈值**（只对规则指定的告警）：告警先"待定"；同一指纹在 `window_minutes`
   内不同 `label_hash` 的个数达到 `min_members` 才开事件，按 `escalate` 升级严重度；
@@ -28,10 +35,13 @@
   这就是抑制保险（根目录第 5 条）：`min_members` 是上限，`hold_minutes` 是过期时间。
 - **8c 恢复确认**：事件里所有告警 resolved 后，静默满 X 分钟才把事件置为 resolved；
   静默期内再次 firing，事件保持 open，时间线记 flap，不重复通知。
+  被锁（已 ack）的事件静默满 X 后**不自动关闭**，改调 `await_manual_resolve`：
+  时间线记"待人工确认关闭"并交给 notify 提醒，每次恢复只提醒一次。
 - **8d Flapping**：同一 `label_hash` N 分钟内 firing M 次 -> 事件标记 flapping，
   之后的反复只记时间线；持续抖动超过过期时间再提醒一次。
 - 8c、8d 只抑制通知；告警本身归入事件。
-- 默认值：聚合规则默认不启用（规则文件里只放示例）；X = 5 分钟；N = 30 分钟、M = 3 次。
+- 默认值：聚合规则默认不启用（规则文件里只放示例）；X = 5 分钟；N = 30 分钟、M = 3 次；
+  重开窗口 30 分钟。
 - "活跃"只看状态：firing 且之后没有收到 resolved。发送方失联时事件保持 open
   （宁可多开，不静默吞掉，根目录第 5 条）。
 - 参数放在 `rules/correlate.toml`，格式与指纹规则相同
@@ -52,13 +62,14 @@
 ## 必测边界
 
 - 空队列 drain；单条告警；同一指纹风暴 1000 条 -> 队列里只有 1 项、只开 1 个事件
-- 单条 critical 告警立即开事件（8a）
+- 单条告警立即开事件（8a）；严重度规范化：critical -> P1，未知值 -> P3 且时间线有原值
 - 聚合：9 个节点不开、第 10 个开并升级；窗口边界（恰好在边界上 / 刚过边界）；
   同一节点重复不算多个成员；单节点超过 `hold_minutes` 开低级别事件；窗口内恢复 -> 抑制
 - 静默期内再次 firing 不重新通知；同一告警 N 分钟内第 M 次 firing -> flapping
 - `startsAt` 很久以前的告警照常关联（活跃看处理时间）；乱序到达
 - resolved 先于 firing 到达
-- 被锁事件不被自动改状态
+- 被锁事件不被自动改状态；被锁事件静默满 X 只提醒一次、不关闭
+- match_fingerprint 四种结果各走对应分支；被锁事件关闭后复发 -> 新事件且互相注明
 - 崩溃恢复：submit 后、drain 前丢掉引擎，用同一个库新建引擎 -> 结果与没崩溃时完全相同；
   停机期间聚合窗口过期 -> 重启后 tick() 正确补处理
 - 守恒：任意时刻 received = rejected + duplicate + suppressed + attached + pending；
