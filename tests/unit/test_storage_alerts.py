@@ -167,3 +167,10 @@ def test_connect_is_idempotent(tmp_path):
     conn = connect(path)  # 第二次建表不报错
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     conn.close()
+
+
+def test_connect_uses_synchronous_normal(tmp_path):
+    conn = connect(str(tmp_path / "alerts.db"))
+    # synchronous 的取值：0 = OFF，1 = NORMAL，2 = FULL
+    assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+    conn.close()
