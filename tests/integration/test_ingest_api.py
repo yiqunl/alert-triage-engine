@@ -227,7 +227,7 @@ def test_ingest_stores_fingerprint_with_matched_rule(client, db_path, webhook):
     # 默认规则去掉了 pod：两条是不同的告警（label_hash 不同），但属于同一类问题（同一个指纹）
     assert rows[0] == rows[1]
     fp, rule_id, rule_version, outcome = rows[0]
-    assert (rule_id, rule_version, outcome) == ("default", 1, None)
+    assert (rule_id, rule_version, outcome) == ("default", 2, None)
     assert len(fp) == 64  # SHA-256
 
 

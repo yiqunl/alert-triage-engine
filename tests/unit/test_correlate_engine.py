@@ -18,7 +18,6 @@ from alert_triage.correlate.rules import load_rules as load_correlate_rules
 from alert_triage.correlate.rules import parse_rules as parse_correlate_rules
 from alert_triage.fingerprint.compute import fingerprint
 from alert_triage.fingerprint.rules import load_rules as load_fingerprint_rules
-from alert_triage.fingerprint.rules import parse_rules as parse_fingerprint_rules
 from alert_triage.incidents import model as m
 from alert_triage.incidents.service import IncidentService
 from alert_triage.ingest.model import Alert
@@ -74,9 +73,9 @@ def make_alert(clock, *, pod="p1", status="firing", severity="P2", service="chec
     )
 
 
-def ingest(conn, engine, *alerts, fingerprint_rules=FINGERPRINT_RULES):
+def ingest(conn, engine, *alerts):
     """模拟接入：一个请求落库，再把接收的告警提交给引擎。"""
-    pairs = [(a, fingerprint(a, fingerprint_rules)) for a in alerts]
+    pairs = [(a, fingerprint(a, FINGERPRINT_RULES)) for a in alerts]
     outcomes = AlertRepository(conn).save_batch("prom", pairs)
     for (_, fp), outcome in zip(pairs, outcomes):
         if outcome == "accepted":
@@ -122,7 +121,7 @@ def test_storm_on_one_fingerprint_is_one_queue_entry_and_one_incident(engine, co
     assert {r["outcome"] for r in rows(conn)} == {"attached"}
     # 批量归入只记一条时间线
     assert timeline(conn, 1) == [
-        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 1], "correlate_rule": ["default", 1]}),
+        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 2], "correlate_rule": ["default", 1]}),
         (m.ALERTS_ATTACHED, {"count": 1000, "members": 1000}),
     ]
     assert assert_conserved(conn)["pending"] == 0
@@ -173,18 +172,11 @@ def test_unknown_or_missing_severity_opens_as_p3_and_notes_the_raw_value(engine,
     assert opened["raw_severity"] == recorded
 
 
-# 默认指纹规则保留 severity 标签，不同级别的同名告警是不同的指纹，不会进同一个事件。
-# 升级只在团队把 severity 排除出指纹时发生。
-WITHOUT_SEVERITY = parse_fingerprint_rules({"rules": [
-    {"id": "default", "version": 1, "priority": 0, "scope": {"global": True}, "exclude_labels": ["pod", "severity"]},
-]})
-
-
 def test_more_severe_alert_escalates_the_incident(engine, conn, clock):
-    ingest(conn, engine, make_alert(clock, pod="p1", severity="P3"), fingerprint_rules=WITHOUT_SEVERITY)
+    """默认指纹规则不含 severity：同一告警的不同级别进同一个事件，更严重的让事件升级。"""
+    ingest(conn, engine, make_alert(clock, pod="p1", severity="P3"))
     engine.drain()
-    ingest(conn, engine, make_alert(clock, pod="p2", severity="P1"), make_alert(clock, pod="p3", severity="P4"),
-           fingerprint_rules=WITHOUT_SEVERITY)
+    ingest(conn, engine, make_alert(clock, pod="p2", severity="P1"), make_alert(clock, pod="p3", severity="P4"))
     engine.drain()
     assert incidents(conn)[0]["severity"] == "P1"
     kinds = [kind for kind, _ in timeline(conn, 1)]

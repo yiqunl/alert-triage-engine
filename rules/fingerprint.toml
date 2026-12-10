@@ -14,12 +14,14 @@
 
 # 默认规则：去掉高基数标签，其余都参与。高基数标签仍保留在告警明细里用于定位，
 # 但不能让同一个问题分裂成很多事件。
+# 第 2 版去掉了 severity：同一个告警按阈值分成 warning / critical 两条（Prometheus 常见写法）
+# 是同一类问题，应当进同一个事件，级别高的让事件升级，而不是开两个事件。
 [[rules]]
 id = "default"
-version = 1
+version = 2
 priority = 0
 scope = { global = true }
-exclude_labels = ["instance", "pod", "container", "host", "ip", "request_id", "trace_id"]
+exclude_labels = ["instance", "pod", "container", "host", "ip", "request_id", "trace_id", "severity"]
 
 # 团队规则示例（按地区区分 checkout-api 的告警，取消注释即可使用）：
 #

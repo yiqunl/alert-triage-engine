@@ -28,8 +28,8 @@
   - RECURRENCE：被锁事件已人工关闭，不重开；新开事件并标 `recurrence_of`，两边时间线互相注明。
   - NEW：按第 8 条决定是否开事件。
   REOPEN、RECURRENCE、NEW 只由 firing 触发；只有 resolved 的告警不开也不重开事件。
-- 归入已有事件时，告警的严重度更高就升级事件（默认指纹规则保留 severity 标签，同一指纹的
-  告警级别相同，只有团队把 severity 排除出指纹时才会发生）。
+- 归入已有事件时，告警的严重度更高就升级事件（默认指纹规则不含 severity，同一告警的
+  warning / critical 进同一个事件）。
 - **resolved 跟着它对应的 firing 走**：归入同一来源、同一 `label_hash`、开始不晚于它结束的
   最近一条已归入的 firing 所在的事件（即使事件已关闭）；找不到 -> 抑制，原因
   `resolved_without_incident`。

@@ -96,7 +96,9 @@ Alerts are grouped into incidents by a **fingerprint**: a hash of selected label
 Which labels are selected is set in [`rules/fingerprint.toml`](rules/fingerprint.toml)
 (path from `ALERT_TRIAGE_RULES`). The default rule drops high-cardinality labels
 (`instance`, `pod`, `container`, `host`, `ip`, `request_id`, `trace_id`), so the same
-problem on many pods becomes one incident while each alert keeps its full labels.
+problem on many pods becomes one incident while each alert keeps its full labels. It also
+drops `severity`: a warning and a critical version of the same alert are one problem, and
+the more severe alert raises the incident's severity.
 
 A team that finds its alerts too fragmented, or too coarse, asks for a rule:
 

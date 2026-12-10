@@ -14,8 +14,10 @@ correlate 聚合。指纹管归类，明细管定位（根目录第 1 条）。�
   `{ service = "x", alertname = "y" }`（同一服务按告警名细分）。
 - **选规则**：在 scope 匹配的规则里，统一取 `priority` 最大的一条，不区分层级。
   全局规则的 priority 必须低于所有服务规则（加载时校验），所以它只做兜底。
-- **默认规则**（全局）去掉高基数标签：`instance`、`pod`、`container`、`host`、`ip`、
-  `request_id`、`trace_id`。服务需要时可以在自己的规则里用 include 加回来。
+- **默认规则**（全局，第 2 版）去掉高基数标签：`instance`、`pod`、`container`、`host`、`ip`、
+  `request_id`、`trace_id`，以及 `severity`（同一告警按阈值分 warning / critical 两条，
+  是同一类问题，进同一个事件、由更严重的升级，Colin 的决定）。服务需要时可以在自己的规则里
+  用 include 加回来。
 - **算指纹**：`fingerprint(alert, rules) -> FingerprintResult(fingerprint, rule_id, rule_version)`。
   选中的 labels 按 key 排序后做 SHA-256；`service` 和 `alertname` 无论规则怎么写都参与，
   指纹不会跨服务、跨告警名合并。

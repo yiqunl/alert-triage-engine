@@ -71,7 +71,11 @@ def test_every_default_high_cardinality_label_is_ignored():
 
 def test_low_cardinality_labels_still_split_fingerprints():
     assert fp(make_alert(region="us-east")) != fp(make_alert(region="us-west"))
-    assert fp(make_alert(severity="critical")) != fp(make_alert(severity="warning"))
+
+
+def test_severity_does_not_split_fingerprints_by_default():
+    """同一个告警的 warning / critical 两个级别是同一类问题（默认规则第 2 版）。"""
+    assert fp(make_alert(severity="critical")) == fp(make_alert(severity="warning"))
 
 
 def test_label_order_does_not_matter():
@@ -82,7 +86,7 @@ def test_label_order_does_not_matter():
 
 def test_result_carries_rule_id_and_version():
     result = fingerprint(make_alert(), DEFAULT_RULES)
-    assert result == FingerprintResult(fingerprint=result.fingerprint, rule_id="default", rule_version=1)
+    assert result == FingerprintResult(fingerprint=result.fingerprint, rule_id="default", rule_version=2)
     assert len(result.fingerprint) == 64
 
 
