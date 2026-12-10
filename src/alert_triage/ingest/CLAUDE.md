@@ -8,12 +8,15 @@
   （真实的 Alertmanager 只会原样 POST webhook，不能要求它包一层）：
   - `POST /alerts/alertmanager?source=<名字>`：Prometheus Alertmanager webhook，
     逐条取 `alerts[]`；外层的 receiver / groupLabels / commonLabels 不保留。
-  - `POST /alerts/generic?source=<名字>`（在 alertmanager 流程测试通过后再做）：扁平 JSON。`service` -> `labels.service`，`metric` -> `labels.alertname`，
+  - `POST /alerts/generic?source=<名字>`：扁平 JSON，单个对象或数组。
+    `service` -> `labels.service`，`metric` -> `labels.alertname`，
     `priority` P1–P4 -> `labels.severity`（critical/high/warning/info），`tags` 合并进
-    `labels`，`message` -> `annotations.summary`，`occurred_at`（Unix 秒）-> `startsAt`，
-    `state` triggered/resolved -> `status` firing/resolved。
+    `labels`（**固定字段优先**，tags 里的同名键被忽略），`message` -> `annotations.summary`，
+    `state` triggered/resolved -> `status` firing/resolved，`event_id` -> `source_ref`。
+    `occurred_at`（Unix 秒）是状态变化的时间：firing 时填 `startsAt`；resolved 时不知道
+    故障何时开始，`startsAt` 和 `endsAt` 都填它——只写确实知道的信息。
 - 计算 `label_hash`，按幂等键 `(source, label_hash, startsAt, status)` 判重
-  （根目录第 2 条）。发送方给的 ID / fingerprint 只作为元数据保留，不参与判重。
+  （根目录第 2 条）。发送方给的 ID / fingerprint 存进 `source_ref`，只用于排查，不参与判重。
 - 打质量标记，标记后照常接收（根目录第 10、12 条）：
   事件时间（firing 取 `startsAt`，resolved 取 `endsAt`）在未来超过 1 分钟 ->
   `clock_suspect`。不标"迟到"：告警是状态，`startsAt` 很久以前是正常的。
@@ -25,7 +28,7 @@
 ## 开发顺序
 
 先完整做通 alertmanager 流程（转换 -> 判重 -> 落库 -> 接口），测试全绿后再加 generic，
-两者不混在同一个增量里。
+两者不混在同一个增量里。（两者均已完成。）
 
 ## 不做
 

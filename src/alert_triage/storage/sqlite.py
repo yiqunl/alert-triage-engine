@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     labels             TEXT    NOT NULL,  -- JSON
     annotations        TEXT    NOT NULL,  -- JSON
     quality_flags      TEXT    NOT NULL,  -- JSON
-    source_fingerprint TEXT,
+    source_ref         TEXT,              -- 发送方提供的引用（fingerprint / event_id），只用于排查
     first_received_at  TEXT    NOT NULL,
     last_received_at   TEXT    NOT NULL,
     delivery_count     INTEGER NOT NULL DEFAULT 1,

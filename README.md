@@ -56,14 +56,34 @@ curl -X POST "http://localhost:8000/alerts/alertmanager?source=prom-prod-east" \
      --data @tests/fixtures/alertmanager_webhook.json
 ```
 
+### Sending alerts in the generic format
+
+For in-house monitors that can't speak Alertmanager, `POST /alerts/generic` takes a
+flat JSON object (or a list of them):
+
+```bash
+curl -X POST "http://localhost:8000/alerts/generic?source=legacy-monitor" \
+     -H "Content-Type: application/json" \
+     --data @tests/fixtures/generic_alert.json
+```
+
+It is converted to the same Prometheus alert model: `service` and `metric` become the
+`service` and `alertname` labels, `priority` P1–P4 becomes `severity`
+(critical/high/warning/info), `tags` are merged into labels (fixed fields win),
+`state` triggered/resolved becomes firing/resolved, and `occurred_at` is a Unix
+timestamp in seconds.
+
+### Responses
+
 Each alert in the response is `accepted`, `duplicate` (same source, labels, `startsAt`
-and status as before), or `rejected` with a reason. Per-source counters are at
+and status as before), or `rejected` with a reason. Duplicates are detected from the
+alert's content, never from IDs supplied by the sender. Per-source counters are at
 `GET /health`.
 
 | Status | Meaning |
 |---|---|
 | 200 | Request processed; see per-alert outcomes |
-| 400 | Body is not valid JSON or not an Alertmanager webhook |
+| 400 | Body is not valid JSON or not in the expected format |
 | 422 | `source` query parameter missing |
 | 500 | Storage failed; safe to retry, already-stored alerts come back as `duplicate` |
 

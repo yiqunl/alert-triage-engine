@@ -141,6 +141,52 @@ def test_storage_failure_is_500_and_retry_is_safe(client, db_path, webhook, monk
     assert_conserved(client)
 
 
+# ---------- generic ----------
+
+GENERIC_FIXTURE = FIXTURE.parent / "generic_alert.json"
+GENERIC_URL = "/alerts/generic?source=legacy-monitor"
+
+
+@pytest.fixture
+def generic_item():
+    return json.loads(GENERIC_FIXTURE.read_text(encoding="utf-8"))
+
+
+def test_generic_item_is_accepted_and_stored(client, db_path, generic_item):
+    response = client.post(GENERIC_URL, json=generic_item)
+    assert response.status_code == 200
+    assert response.json() == {"results": [{"index": 0, "outcome": "accepted"}]}
+    assert stored_rows(db_path) == [("legacy-monitor", "firing", 1)]
+
+
+def test_generic_redelivery_is_duplicate(client, db_path, generic_item):
+    client.post(GENERIC_URL, json=generic_item)
+    retried = {**generic_item, "event_id": "evt-retry-with-new-id"}  # 发送方重试时换了 ID
+    assert client.post(GENERIC_URL, json=retried).json()["results"][0]["outcome"] == "duplicate"
+    assert stored_rows(db_path) == [("legacy-monitor", "firing", 2)]
+
+
+def test_generic_batch_with_bad_item(client, generic_item):
+    bad = {**generic_item, "priority": "P9"}
+    response = client.post(GENERIC_URL, json=[generic_item, bad])
+    assert response.status_code == 200
+    assert [r["outcome"] for r in response.json()["results"]] == ["accepted", "rejected"]
+
+
+def test_generic_unrecognizable_body_is_400(client):
+    assert client.post(GENERIC_URL, json="just a string").status_code == 400
+
+
+def test_both_formats_are_counted_per_source(client, webhook, generic_item):
+    client.post(URL, json=webhook)
+    client.post(GENERIC_URL, json=generic_item)
+    client.post(GENERIC_URL, json={**generic_item, "service": ""})
+    ingest = client.get("/health").json()["ingest"]
+    assert ingest["prom-prod-east"] == {"received": 1, "accepted": 1, "duplicate": 0, "rejected": 0}
+    assert ingest["legacy-monitor"] == {"received": 2, "accepted": 1, "duplicate": 0, "rejected": 1}
+    assert_conserved(client)
+
+
 # ---------- /health ----------
 
 def test_health_lists_counters_per_source(client, webhook):

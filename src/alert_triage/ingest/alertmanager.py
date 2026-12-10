@@ -9,15 +9,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 from alert_triage.clock import Clock
-from alert_triage.ingest.model import Alert, Rejection
+from alert_triage.ingest.model import Alert, InvalidBody, Rejection
 from alert_triage.ingest.quality import label_hash, quality_flags
 
 REQUIRED_LABELS = ("service", "alertname")
 STATUSES = ("firing", "resolved")
-
-
-class InvalidWebhook(ValueError):
-    """整个请求体无法识别为 Alertmanager webhook（不是单条告警的问题）。"""
 
 
 def parse_webhook(body: Any, source: str, clock: Clock) -> list[Alert | Rejection]:
@@ -26,7 +22,7 @@ def parse_webhook(body: Any, source: str, clock: Clock) -> list[Alert | Rejectio
     单条告警有问题只拒绝这一条，不影响其他条。
     """
     if not isinstance(body, dict) or not isinstance(body.get("alerts"), list):
-        raise InvalidWebhook("body must be an object with an 'alerts' list")
+        raise InvalidBody("body must be an object with an 'alerts' list")
 
     now = clock.now()
     results: list[Alert | Rejection] = []
@@ -75,7 +71,7 @@ def _parse_alert(raw: Any, source: str, now: datetime) -> Alert:
         source=source,
         label_hash=label_hash(labels),
         received_at=now,
-        source_fingerprint=raw.get("fingerprint"),
+        source_ref=str(raw["fingerprint"]) if raw.get("fingerprint") else None,
     )
     return replace(alert, quality_flags=quality_flags(alert.event_time, now))
 

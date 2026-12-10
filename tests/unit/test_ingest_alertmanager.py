@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from alert_triage.clock import FakeClock
-from alert_triage.ingest.alertmanager import InvalidWebhook, parse_webhook
-from alert_triage.ingest.model import Alert, Rejection
+from alert_triage.ingest.alertmanager import parse_webhook
+from alert_triage.ingest.model import Alert, InvalidBody, Rejection
 from alert_triage.ingest.quality import CLOCK_SUSPECT, label_hash
 
 NOW = datetime(2026, 12, 9, 10, 5, tzinfo=timezone.utc)
@@ -60,13 +60,13 @@ def test_firing_alert_is_converted():
     assert alert.source == "prom-prod-east"
     assert alert.received_at == NOW
     assert alert.quality_flags == ()
-    assert alert.source_fingerprint == "a1b2c3d4e5f60718"
+    assert alert.source_ref == "a1b2c3d4e5f60718"
 
 
 def test_label_hash_is_computed_by_us_not_taken_from_sender():
     [alert] = parse(webhook(make_alert()))
     assert alert.label_hash == label_hash(make_alert()["labels"])
-    assert alert.label_hash != alert.source_fingerprint
+    assert alert.label_hash != alert.source_ref
 
 
 def test_resolved_alert_uses_ends_at_as_event_time():
@@ -146,7 +146,7 @@ def test_empty_alert_list_gives_empty_result():
 
 @pytest.mark.parametrize("body", [None, [], {}, {"alerts": "x"}])
 def test_unrecognizable_body_raises(body):
-    with pytest.raises(InvalidWebhook):
+    with pytest.raises(InvalidBody):
         parse(body)
 
 

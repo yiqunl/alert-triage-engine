@@ -25,7 +25,7 @@ def make_alert(**overrides) -> Alert:
         label_hash=label_hash(LABELS),
         received_at=T0 + timedelta(seconds=30),
         quality_flags=(),
-        source_fingerprint="a1b2c3",
+        source_ref="a1b2c3",
     )
     return replace(alert, **overrides)
 

@@ -36,7 +36,7 @@ class AlertRepository:
                     """
                     INSERT INTO alerts (
                         source, label_hash, starts_at, status, ends_at,
-                        labels, annotations, quality_flags, source_fingerprint,
+                        labels, annotations, quality_flags, source_ref,
                         first_received_at, last_received_at, delivery_count
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                     """,
@@ -49,7 +49,7 @@ class AlertRepository:
                         json.dumps(alert.labels, sort_keys=True),
                         json.dumps(alert.annotations, sort_keys=True),
                         json.dumps(list(alert.quality_flags)),
-                        alert.source_fingerprint,
+                        alert.source_ref,
                         _ts(alert.received_at),
                         _ts(alert.received_at),
                     ),
@@ -145,7 +145,7 @@ def _to_stored(row: sqlite3.Row) -> StoredAlert:
         label_hash=row["label_hash"],
         received_at=datetime.fromisoformat(row["first_received_at"]),
         quality_flags=tuple(json.loads(row["quality_flags"])),
-        source_fingerprint=row["source_fingerprint"],
+        source_ref=row["source_ref"],
     )
     return StoredAlert(
         alert=alert,
