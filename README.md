@@ -125,6 +125,37 @@ rules are listed in `GET /health`.
 > The reload endpoint has no authentication. It is meant for the demo; a production
 > deployment must put it behind auth.
 
+## Incident lifecycle
+
+An incident has exactly three states: `open`, `ack` and `resolved`. The only
+transitions are open → ack, open → resolved, ack → resolved, and resolved → open
+(a reopen). Anything else is rejected. Every change is written to the incident's
+append-only timeline together with who made it (`system` or a person), in the same
+transaction as the change itself.
+
+**Acknowledging locks the incident.** When someone acks an incident (or manually
+reopens one), it gets a `manual_lock`: automation can still add alerts, raise the
+severity, and mark recovery or flapping, but it can no longer change the incident's
+state. In particular, an acked incident is never closed automatically. When all its
+alerts have recovered, the timeline records one "awaiting manual resolve" reminder and
+the incident waits for a person to resolve it, so every incident someone worked on
+gets an explicit close, ready for a post-incident review.
+
+**Recurring within 30 minutes.** When a fingerprint fires again after its incident was
+resolved:
+
+| Previous incident | Within the reopen window (default 30 min) | After the window |
+|---|---|---|
+| Closed automatically | Reopened (back to `open`, timeline says "reopened") | New incident |
+| Closed by a person | New incident, linked both ways ("recurrence of" / "recurred as") | New incident |
+
+A person-closed incident is not reopened automatically, because someone has already
+confirmed it and may have written up its root cause; a recurrence deserves its own
+incident.
+
+Severity only goes up. Incidents and their timelines are stored in the same SQLite
+database as the alerts.
+
 ## Scenarios
 
 _Coming soon: storm, flapping, slow burn, cascade._
