@@ -10,12 +10,15 @@
 # 默认规则：所有参数的默认值。
 [[rules]]
 id = "default"
-version = 1
+version = 2
 priority = 0
 scope = { global = true }
 # 事件 resolved 之后，同一指纹在这个时间内再次 firing：重开原事件（被人工关闭的事件则新建并关联）；
 # 超过这个时间：新建事件。
 reopen_window_minutes = 30
+# 8c 恢复确认：事件的告警全部恢复后，静默满这么久才关闭；期间再次 firing 只记一次 flap。
+# 已被 ack 的事件静默期满后不关闭，只提醒人工确认关闭（每次恢复提醒一次）。
+quiet_minutes = 5
 
 # 服务规则示例（取消注释即可使用）：checkout-api 的事件 2 小时内复发都算同一个事件。
 #

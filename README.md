@@ -170,6 +170,15 @@ transitions are open → ack, open → resolved, ack → resolved, and resolved 
 append-only timeline together with who made it (`system` or a person), in the same
 transaction as the change itself.
 
+**Closing automatically.** When every alert in an incident has resolved (for each
+member, the most recent alert is a resolved one), the incident is marked recovered and a
+quiet period starts (`quiet_minutes` in `rules/correlate.toml`, default 5). If nothing
+fires during the quiet period, the incident is resolved. If something fires again, the
+timeline records a flap, the incident stays open and the quiet period starts over once
+everything has recovered again. The quiet period is checked against stored timestamps, so
+an incident whose quiet period ended while the service was down is closed right after
+restart.
+
 **Acknowledging locks the incident.** When someone acks an incident (or manually
 reopens one), it gets a `manual_lock`: automation can still add alerts, raise the
 severity, and mark recovery or flapping, but it can no longer change the incident's

@@ -8,9 +8,11 @@
   **一个指纹一个事务**：事件的变化、时间线、告警的 outcome 一起提交，崩溃时要么都没发生
   （告警仍是待定，重启后重做），要么都完成（不会处理两次）。
 - 内存里只有队列，而队列可以从库里重建：recover() 把所有待定告警的指纹重新入队。
+- tick() 推进计时（8c 静默期）。完全按库里的时间戳判断，没有内存计时器：
+  停机期间到期的事件，重启后第一次 tick() 就补处理。
 
-本增量只做 8a（第一条 firing 立即开事件）和 resolved 的归属；8b 聚合、8c 静默期、
-8d flapping、二级关联在后面的增量。
+已实现：8a（第一条 firing 立即开事件）、resolved 的归属、8c 恢复确认。
+8b 聚合、8d flapping、二级关联在后面的增量。
 """
 
 from collections import defaultdict
@@ -88,11 +90,49 @@ class CorrelationEngine:
                 if incident_id is not None:
                     attached[incident_id].append(stored)
 
-            # 批量归入只记一条时间线（背压，根目录第 9 条）
             for incident_id, alerts in attached.items():
                 incident = self._incidents.get(incident_id)
+                # 批量归入只记一条时间线（背压，根目录第 9 条）
                 members = len({s.alert.label_hash for s in alerts})
                 self._incidents.attach_alerts(incident, count=len(alerts), members=members, now=now)
+                self._update_recovery(incident, alerts, now)
+
+    def _update_recovery(self, incident: m.Incident, alerts: list[StoredAlert], now: datetime) -> None:
+        """8c：这次归入的告警是否改变了"事件的告警是否全部恢复"。
+
+        - 已恢复（静默计时中）又来了 firing：取消恢复，时间线记一次 flap，不重新通知。
+        - 来了 resolved：查一下是否所有成员都已恢复，是就开始静默计时。
+        - 同一批里两种都有（先 flap 再恢复）：两步都做，静默期从现在重新计时。
+        - 已关闭的事件收到补发的 resolved：什么都不改。
+        """
+        if incident.status == "resolved":
+            return
+        statuses = {s.alert.status for s in alerts}
+        if "firing" in statuses and incident.recovered_at is not None:
+            incident = self._incidents.clear_recovered(incident, now=now)
+        if "resolved" in statuses and incident.recovered_at is None:
+            if self._alerts.active_members(incident.id) == 0:
+                self._incidents.mark_recovered(incident, now=now)
+
+    # ---------- 推进计时 ----------
+
+    def tick(self) -> None:
+        """8c：告警全部恢复、静默期已满的事件——没被锁就自动关闭；被锁（已 ack）就提醒人工确认关闭。
+
+        静默期按事件的服务和告警名从关联规则里取（quiet_minutes）。每个事件一个事务。
+        """
+        now = self._clock.now()
+        rules = self._rulebooks["correlate"].rules
+        for incident in self._incidents.recovered_unresolved():
+            labels = {"service": incident.service, "alertname": incident.alertname}
+            if now - incident.recovered_at < settings_for(labels, rules).quiet:
+                continue
+            with transaction(self._conn):
+                if incident.manual_lock:
+                    # 被 ack 的事件不自动关闭（Colin 的决定，便于人工 RCA）；每次恢复只提醒一次
+                    self._incidents.await_manual_resolve(incident, now=now)
+                else:
+                    self._incidents.auto_resolve(incident, now=now)
 
     def _firing(self, stored: StoredAlert, now: datetime) -> int | None:
         alert = stored.alert

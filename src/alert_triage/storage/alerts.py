@@ -236,6 +236,25 @@ class AlertRepository:
         ).fetchone()
         return row["incident_id"] if row else None
 
+    def active_members(self, incident_id: int) -> int:
+        """事件里仍在 firing 的成员数（8c）。
+
+        成员 = 同一来源 + 同一 label_hash。每个成员看最近收到的那条已归入事件的告警：
+        是 firing 就还活跃，是 resolved 就已恢复。过时的 firing 在关联时已被抑制、不会归入事件，
+        所以按收到的先后判断就够了。
+        """
+        row = self._conn.execute(
+            """
+            SELECT COUNT(*) FROM alerts AS a
+             WHERE a.incident_id = ? AND a.status = 'firing'
+               AND a.id = (SELECT MAX(b.id) FROM alerts AS b
+                            WHERE b.incident_id = a.incident_id
+                              AND b.source = a.source AND b.label_hash = a.label_hash)
+            """,
+            (incident_id,),
+        ).fetchone()
+        return row[0]
+
     def get(
         self, source: str, label_hash: str, starts_at: datetime, status: str
     ) -> StoredAlert | None:

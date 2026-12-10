@@ -23,7 +23,8 @@ CHECKOUT = {"service": "checkout-api", "alertname": "HighLatency"}
 
 
 def global_rule(**overrides):
-    rule = {"id": "default", "version": 1, "priority": 0, "scope": {"global": True}, "reopen_window_minutes": 30}
+    rule = {"id": "default", "version": 1, "priority": 0, "scope": {"global": True},
+            "reopen_window_minutes": 30, "quiet_minutes": 5}
     rule.update(overrides)
     return rule
 
@@ -42,25 +43,25 @@ def parse(*rules):
 
 def test_default_rules_file_is_valid():
     rules = load_rules(DEFAULT_RULES)
-    assert settings_for(CHECKOUT, rules) == CorrelateSettings("default", 1, timedelta(minutes=30))
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings("default", 2, timedelta(minutes=30), timedelta(minutes=5))
 
 
 # ---------- 选规则与回退 ----------
 
 def test_service_rule_overrides_the_global_value():
     rules = parse(global_rule(), service_rule(reopen_window_minutes=120))
-    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=120))
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=120), timedelta(minutes=5))
 
 
 def test_other_services_use_the_global_rule():
     rules = parse(global_rule(), service_rule(reopen_window_minutes=120))
     other = {"service": "payment-db", "alertname": "HighLatency"}
-    assert settings_for(other, rules) == CorrelateSettings("default", 1, timedelta(minutes=30))
+    assert settings_for(other, rules) == CorrelateSettings("default", 1, timedelta(minutes=30), timedelta(minutes=5))
 
 
 def test_unset_field_falls_back_to_the_global_rule_but_rule_id_is_the_service_rule():
     rules = parse(global_rule(), service_rule())  # 服务规则什么参数都没写
-    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=30))
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=30), timedelta(minutes=5))
 
 
 def test_fallback_skips_intermediate_service_rules():
@@ -113,9 +114,31 @@ def test_changing_reopen_window_without_bumping_version_is_rejected(tmp_path):
     with pytest.raises(RuleError, match="bump the version"):
         book.reload(history, T0)
     assert settings_for(CHECKOUT, book.rules).reopen_window == timedelta(minutes=30)
-    assert set(history.known("correlate")) == {("default", 1)}
+    assert set(history.known("correlate")) == {("default", 2)}
     assert history.known("fingerprint") == {}  # 两类规则各记各的，同名 id 互不影响
     conn.close()
+
+
+# ---------- quiet_minutes（8c） ----------
+
+def test_service_rule_can_override_quiet_minutes_only():
+    rules = parse(global_rule(), service_rule(quiet_minutes=15))
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings(
+        "checkout", 1, timedelta(minutes=30), timedelta(minutes=15)
+    )
+
+
+@pytest.mark.parametrize("value", [0, -1, "5", 1.5])
+def test_invalid_quiet_minutes_is_rejected(value):
+    with pytest.raises(RuleError, match="quiet_minutes"):
+        parse(global_rule(quiet_minutes=value))
+
+
+def test_global_rule_without_quiet_minutes_is_rejected():
+    rule = global_rule()
+    del rule["quiet_minutes"]
+    with pytest.raises(RuleError, match=r"missing \['quiet_minutes'\]"):
+        parse(rule)
 
 
 def test_unset_settings_are_not_part_of_the_content():
@@ -123,3 +146,10 @@ def test_unset_settings_are_not_part_of_the_content():
     team, _ = parse(global_rule(), service_rule())  # 按 priority 从高到低；服务规则没写任何参数
     assert "reopen_window_minutes" not in rule_content(team)
     assert "null" not in rule_content(team).replace('"alertname": null', "")
+
+
+def test_adding_quiet_minutes_did_not_change_existing_rule_content():
+    """只写了重开窗口的服务规则，在新增 quiet_minutes 参数之后内容不变。"""
+    team, _ = parse(global_rule(), service_rule(reopen_window_minutes=120))  # 按 priority 从高到低
+    assert "quiet_minutes" not in rule_content(team)
+    assert '"reopen_window_minutes": 120' in rule_content(team)

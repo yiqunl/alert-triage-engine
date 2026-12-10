@@ -39,8 +39,13 @@ CREATE TABLE IF NOT EXISTS alerts (
 -- 一个联合索引服务两类查询（每多一个索引，每次写入都要多更新一份，风暴时直接拖慢落库）：
 -- - correlate 按指纹查告警、查某指纹下待定的告警：直接定位；
 -- - 崩溃恢复找出所有待定（outcome 为空）的告警：扫这个索引，不回表，只在启动时做一次。
--- 按 incident_id 查告警的索引，等第一个这样的查询出现时再加（见 design-journal）。
 CREATE INDEX IF NOT EXISTS alerts_by_fingerprint ON alerts (fingerprint, outcome);
+-- 8c 判断"事件里的告警是否全部恢复"：按事件找每个成员（来源 + label_hash）最近的一条。
+-- 也服务于以后的"事件详情 / RCA 列出这个事件的告警"。
+-- 部分索引：新告警落库时 incident_id 都是空，不进这个索引，接入的写入不为它付代价；
+-- 只有关联时归入事件（UPDATE）才写索引，这一步在后台 drain 里，不在接入路径上。
+CREATE INDEX IF NOT EXISTS alerts_by_incident ON alerts (incident_id, source, label_hash)
+    WHERE incident_id IS NOT NULL;
 
 -- 接入计数，按来源分开统计。与 alerts 表没有外键，靠同一事务保持一致。
 CREATE TABLE IF NOT EXISTS ingest_counters (

@@ -94,6 +94,13 @@ class IncidentRepository:
         ).fetchone()
         return _to_incident(row) if row else None
 
+    def recovered_unresolved(self) -> list[Incident]:
+        """告警已全部恢复、还没关闭的事件（8c 静默计时中）。tick() 据此判断静默期是否已满。"""
+        rows = self._conn.execute(
+            "SELECT * FROM incidents WHERE recovered_at IS NOT NULL AND status != 'resolved' ORDER BY id"
+        )
+        return [_to_incident(row) for row in rows]
+
     def get(self, incident_id: int) -> Incident | None:
         row = self._conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
         return _to_incident(row) if row else None

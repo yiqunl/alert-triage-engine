@@ -121,7 +121,7 @@ def test_storm_on_one_fingerprint_is_one_queue_entry_and_one_incident(engine, co
     assert {r["outcome"] for r in rows(conn)} == {"attached"}
     # 批量归入只记一条时间线
     assert timeline(conn, 1) == [
-        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 2], "correlate_rule": ["default", 1]}),
+        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 2], "correlate_rule": ["default", 2]}),
         (m.ALERTS_ATTACHED, {"count": 1000, "members": 1000}),
     ]
     assert assert_conserved(conn)["pending"] == 0
@@ -241,7 +241,8 @@ def test_firing_after_reopen_window_opens_a_new_incident(engine, conn, clock):
 
 def test_reopen_window_comes_from_correlate_rules(conn, clock):
     rules = parse_correlate_rules({"rules": [
-        {"id": "default", "version": 1, "priority": 0, "scope": {"global": True}, "reopen_window_minutes": 30},
+        {"id": "default", "version": 1, "priority": 0, "scope": {"global": True}, "reopen_window_minutes": 30,
+         "quiet_minutes": 5},
         {"id": "checkout", "version": 3, "priority": 10, "scope": {"service": "checkout-api"},
          "reopen_window_minutes": 120},
     ]})
@@ -467,3 +468,192 @@ def test_storm_drain_queries_use_the_idempotency_index(conn):
     ):
         plan = " ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))
         assert "USING INDEX sqlite_autoindex_alerts_1 (source=? AND label_hash=?" in plan
+
+
+# ---------- 8c：恢复确认（静默期）与 tick ----------
+
+def fire(conn, engine, clock, pod="p1", **kw):
+    alert = make_alert(clock, pod=pod, starts_at=T0, **kw)
+    ingest(conn, engine, alert)
+    engine.drain()
+    return alert
+
+
+def resolve(conn, engine, clock, pod="p1", **kw):
+    ingest(conn, engine, make_alert(clock, pod=pod, status="resolved", starts_at=T0, **kw))
+    engine.drain()
+
+
+def incident(conn, incident_id=1):
+    return IncidentService(IncidentRepository(conn)).get(incident_id)
+
+
+def kinds(conn, incident_id=1):
+    return [kind for kind, _ in timeline(conn, incident_id)]
+
+
+def test_all_members_resolved_starts_quiet_period_and_tick_closes_after_it(engine, conn, clock):
+    fire(conn, engine, clock)
+    clock.advance(60)
+    resolve(conn, engine, clock)
+    assert incident(conn).recovered_at == clock.now()
+    assert incident(conn).status == "open"  # 静默期内还不关闭
+
+    clock.advance(5 * 60 - 1)  # 差 1 秒
+    engine.tick()
+    assert incident(conn).status == "open"
+
+    clock.advance(1)  # 恰好满 5 分钟
+    engine.tick()
+    assert incident(conn).status == "resolved"
+    assert kinds(conn)[-2:] == [m.RECOVERED, m.RESOLVED]
+
+
+def test_partially_resolved_incident_is_not_recovered(engine, conn, clock):
+    fire(conn, engine, clock, pod="p1")
+    fire(conn, engine, clock, pod="p2")
+    resolve(conn, engine, clock, pod="p1")
+    assert incident(conn).recovered_at is None
+    clock.advance(60 * 60)
+    engine.tick()
+    assert incident(conn).status == "open"
+
+
+def test_member_identity_includes_source(engine, conn, clock):
+    """两个来源的同名告警是两个成员：一个来源恢复了，另一个还在 firing。"""
+    fire(conn, engine, clock)
+    ingest(conn, engine, replace(make_alert(clock, starts_at=T0), source="prom-west"))
+    engine.drain()
+    resolve(conn, engine, clock)
+    assert incident(conn).recovered_at is None
+
+
+def test_firing_during_quiet_period_is_a_flap_and_restarts_the_quiet_period(engine, conn, clock):
+    fire(conn, engine, clock)
+    resolve(conn, engine, clock)
+    clock.advance(4 * 60)
+    # 静默期内同一成员再次 firing（新的一次：开始时间晚于上次恢复）
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))
+    engine.drain()
+    assert incident(conn).recovered_at is None
+    assert kinds(conn)[-1] == m.RECOVERY_CLEARED  # 记一次 flap，事件保持 open
+
+    clock.advance(2 * 60)
+    engine.tick()
+    assert incident(conn).status == "open"  # 原来的静默期已经作废
+
+    ingest(conn, engine, make_alert(clock, status="resolved", starts_at=clock.now() - timedelta(minutes=2)))
+    engine.drain()
+    restarted = incident(conn).recovered_at
+    assert restarted == clock.now()
+    clock.advance(5 * 60)
+    engine.tick()
+    assert incident(conn).status == "resolved"
+
+
+def test_flap_and_recovery_in_one_batch(engine, conn, clock):
+    fire(conn, engine, clock)
+    resolve(conn, engine, clock)
+    clock.advance(60)
+    again = make_alert(clock, starts_at=clock.now())
+    ingest(conn, engine, again, make_alert(clock, status="resolved", starts_at=again.starts_at))
+    engine.drain()
+    assert kinds(conn)[-2:] == [m.RECOVERY_CLEARED, m.RECOVERED]
+    assert incident(conn).recovered_at == clock.now()  # 静默期从现在重新计时
+
+
+def test_locked_incident_is_never_auto_resolved_and_is_reminded_once(engine, conn, clock):
+    fire(conn, engine, clock)
+    svc = IncidentService(IncidentRepository(conn))
+    svc.ack(svc.get(1), actor="colin", now=clock.now())
+    resolve(conn, engine, clock)
+    clock.advance(5 * 60)
+    engine.tick()
+    engine.tick()
+    clock.advance(60 * 60)
+    engine.tick()
+    assert incident(conn).status == "ack"
+    assert kinds(conn).count(m.AWAITING_MANUAL_RESOLVE) == 1
+
+    # 再次 flap 后又恢复：这是一次新的恢复，再提醒一次
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))
+    engine.drain()
+    ingest(conn, engine, make_alert(clock, status="resolved", starts_at=clock.now()))
+    engine.drain()
+    clock.advance(5 * 60)
+    engine.tick()
+    assert kinds(conn).count(m.AWAITING_MANUAL_RESOLVE) == 2
+
+    svc.resolve(svc.get(1), actor="colin", now=clock.now())  # 人工关闭
+    assert incident(conn).status == "resolved"
+
+
+def test_late_resolved_for_a_closed_incident_changes_nothing(engine, conn, clock):
+    """事件关闭后，Alertmanager 又补发了一次 resolved（endsAt 不同，所以不是重复投递）：
+    它照样归入原事件，但事件的状态和恢复记录都不变。"""
+    fire(conn, engine, clock)
+    resolve(conn, engine, clock)
+    clock.advance(5 * 60)
+    engine.tick()
+    before = [k for k in kinds(conn) if k != m.ALERTS_ATTACHED]
+
+    clock.advance(60)
+    ingest(conn, engine, make_alert(clock, status="resolved", starts_at=T0, ends_at=clock.now()))
+    engine.drain()
+    assert rows(conn)[-1]["incident_id"] == 1
+    assert incident(conn).status == "resolved"
+    assert [k for k in kinds(conn) if k != m.ALERTS_ATTACHED] == before
+
+
+def test_quiet_period_comes_from_correlate_rules(conn, clock):
+    rules = parse_correlate_rules({"rules": [
+        {"id": "default", "version": 2, "priority": 0, "scope": {"global": True},
+         "reopen_window_minutes": 30, "quiet_minutes": 5},
+        {"id": "checkout-slow-close", "version": 1, "priority": 10,
+         "scope": {"service": "checkout-api"}, "quiet_minutes": 15},
+    ]})
+    engine = CorrelationEngine(conn, rulebooks(rules), clock)
+    fire(conn, engine, clock)
+    resolve(conn, engine, clock)
+    clock.advance(10 * 60)
+    engine.tick()
+    assert incident(conn).status == "open"
+    clock.advance(5 * 60)
+    engine.tick()
+    assert incident(conn).status == "resolved"
+
+
+def test_tick_after_restart_closes_incidents_whose_quiet_period_expired_during_downtime(tmp_path, clock):
+    path = str(tmp_path / "restart.db")
+    conn = connect(path)
+    engine = CorrelationEngine(conn, rulebooks(), clock)
+    fire(conn, engine, clock)
+    resolve(conn, engine, clock)
+    conn.close()  # 停机
+
+    clock.advance(30 * 60)  # 停机期间静默期早已过去
+    conn = connect(path)
+    engine = CorrelationEngine(conn, rulebooks(), clock)
+    engine.recover()
+    engine.tick()
+    assert incident(conn).status == "resolved"
+    conn.close()
+
+
+def test_tick_with_nothing_recovered_does_nothing(engine, conn, clock):
+    engine.tick()
+    fire(conn, engine, clock)
+    clock.advance(60 * 60)
+    engine.tick()
+    assert incident(conn).status == "open"
+
+
+def test_conservation_holds_through_recovery_and_close(engine, conn, clock):
+    fire(conn, engine, clock, pod="p1")
+    fire(conn, engine, clock, pod="p2")
+    resolve(conn, engine, clock, pod="p1")
+    resolve(conn, engine, clock, pod="p2")
+    clock.advance(5 * 60)
+    engine.tick()
+    c = assert_conserved(conn)
+    assert (c["attached"], c["pending"]) == (4, 0)

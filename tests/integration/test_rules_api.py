@@ -108,14 +108,14 @@ def test_app_refuses_to_start_when_version_content_changed(tmp_path, rules_file)
 
 def test_health_shows_correlate_rules(client):
     assert client.get("/health").json()["correlate_rules"] == [
-        {"id": "default", "version": 1, "priority": 0}
+        {"id": "default", "version": 2, "priority": 0}
     ]
 
 
 def test_correlate_rules_reload(client, tmp_path):
     response = client.post("/rules/correlate/reload")
     assert response.status_code == 200
-    assert response.json() == {"active_rules": [{"id": "default", "version": 1, "priority": 0}]}
+    assert response.json() == {"active_rules": [{"id": "default", "version": 2, "priority": 0}]}
 
 
 def test_unknown_rule_kind_is_404(client):

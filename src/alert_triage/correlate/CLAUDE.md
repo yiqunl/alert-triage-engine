@@ -51,6 +51,14 @@
   静默期内再次 firing，事件保持 open，时间线记 flap，不重复通知。
   被锁（已 ack）的事件静默满 X 后**不自动关闭**，改调 `await_manual_resolve`：
   时间线记"待人工确认关闭"并交给 notify 提醒，每次恢复只提醒一次。
+  实现：
+  - "全部恢复" = 每个成员（同一来源 + 同一 `label_hash`）最近收到的那条已归入告警都是 resolved
+    （`AlertRepository.active_members()`）。过时的 firing 已被抑制、不会归入，按收到的先后判断就够。
+  - `drain()` 里只在状态可能变化时判断：归入了 firing 且事件已恢复 -> 取消恢复（flap）；
+    归入了 resolved 且事件未恢复 -> 查一次是否全部恢复。同一批两种都有就两步都做，
+    静默期从现在重新计时。已关闭的事件收到补发的 resolved 什么都不改。
+  - `tick()` 找"已恢复、未关闭"的事件，静默期（`quiet_minutes`，按事件的服务和告警名选规则）
+    满了就自动关闭，被锁的改为提醒。完全按库里的 `recovered_at` 判断，停机期间到期的重启后补处理。
 - **8d Flapping**：同一 `label_hash` N 分钟内 firing M 次 -> 事件标记 flapping，
   之后的反复只记时间线；持续抖动超过过期时间再提醒一次。
 - 8c、8d 只抑制通知；告警本身归入事件。

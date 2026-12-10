@@ -68,6 +68,10 @@ class IncidentService:
     def get(self, incident_id: int) -> Incident | None:
         return self._repo.get(incident_id)
 
+    def recovered_unresolved(self) -> list[Incident]:
+        """告警已全部恢复、还没关闭的事件（8c 静默计时中）。"""
+        return self._repo.recovered_unresolved()
+
     def match_fingerprint(
         self, fingerprint: str, *, now: datetime, reopen_window: timedelta = m.DEFAULT_REOPEN_WINDOW
     ) -> m.FingerprintMatch:

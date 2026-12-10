@@ -13,6 +13,7 @@
     priority = 0
     scope = { global = true }
     reopen_window_minutes = 30
+    quiet_minutes = 5
 """
 
 import json
@@ -25,7 +26,7 @@ from alert_triage import rulebase
 from alert_triage.rulebase import RuleError, Scope
 
 # 规则自己的参数字段（除 id / version / priority / scope 外）
-SETTING_KEYS = ("reopen_window_minutes",)
+SETTING_KEYS = ("reopen_window_minutes", "quiet_minutes")
 RULE_KEYS = rulebase.COMMON_KEYS | set(SETTING_KEYS)
 
 
@@ -37,6 +38,7 @@ class CorrelateRule:
     scope: Scope
     # None 表示没写，取全局规则的值（全局规则必须写全）
     reopen_window_minutes: int | None = None
+    quiet_minutes: int | None = None  # 8c：事件的告警全部恢复后，静默多久才关闭
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,7 @@ class CorrelateSettings:
     rule_id: str
     rule_version: int
     reopen_window: timedelta
+    quiet: timedelta
 
 
 class RuleBook(rulebase.RuleBook[CorrelateRule]):
@@ -71,6 +74,7 @@ def settings_for(labels: dict[str, str], rules: tuple[CorrelateRule, ...]) -> Co
         rule_id=rule.id,
         rule_version=rule.version,
         reopen_window=timedelta(minutes=value("reopen_window_minutes")),
+        quiet=timedelta(minutes=value("quiet_minutes")),
     )
 
 
@@ -108,15 +112,20 @@ def _parse_tables(tables: list[dict]) -> tuple[CorrelateRule, ...]:
 
 def _parse_rule(raw: Any, index: int) -> CorrelateRule:
     where = rulebase.check_common(raw, index, RULE_KEYS)
-    reopen = None
-    if "reopen_window_minutes" in raw:
-        reopen = rulebase.int_field(raw, "reopen_window_minutes", where)
-        if reopen < 1:
-            raise RuleError(f"{where}: 'reopen_window_minutes' must be >= 1")
     return CorrelateRule(
         id=raw["id"],
         version=raw["version"],
         priority=raw["priority"],
         scope=rulebase.parse_scope(raw.get("scope"), where),
-        reopen_window_minutes=reopen,
+        **{key: _minutes(raw, key, where) for key in SETTING_KEYS},
     )
+
+
+def _minutes(raw: dict, key: str, where: str) -> int | None:
+    """可选的分钟数参数：没写返回 None（取全局规则的值），写了必须是 >= 1 的整数。"""
+    if key not in raw:
+        return None
+    value = rulebase.int_field(raw, key, where)
+    if value < 1:
+        raise RuleError(f"{where}: '{key}' must be >= 1")
+    return value

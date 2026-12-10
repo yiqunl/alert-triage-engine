@@ -287,3 +287,15 @@ def test_failure_mid_batch_rolls_back_alerts_and_counters(repo, conn, monkeypatc
         repo.save_batch("prom-prod-east", [(a, FP), (b, FP)])
     assert stored(repo, a) is None
     assert repo.conservation()["received"] == 0
+
+
+def test_recovery_query_uses_the_partial_incident_index(conn):
+    """8c 的"仍在 firing 的成员数"要走 alerts_by_incident（部分索引，只收已归入事件的告警）。"""
+    sql = (
+        "SELECT COUNT(*) FROM alerts AS a WHERE a.incident_id = 1 AND a.status = 'firing'"
+        " AND a.id = (SELECT MAX(b.id) FROM alerts AS b WHERE b.incident_id = a.incident_id"
+        " AND b.source = a.source AND b.label_hash = a.label_hash)"
+    )
+    plan = " ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))
+    assert "USING INDEX alerts_by_incident (incident_id=?)" in plan
+    assert "COVERING INDEX alerts_by_incident (incident_id=? AND source=? AND label_hash=?)" in plan
