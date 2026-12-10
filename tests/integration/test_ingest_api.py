@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from alert_triage.app import create_app
 from alert_triage.clock import FakeClock
 from alert_triage.storage.alerts import AlertRepository
+from alert_triage.storage.sqlite import connect
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "alertmanager_webhook.json"
 NOW = datetime(2026, 12, 9, 10, 1, tzinfo=timezone.utc)
@@ -123,11 +124,11 @@ def test_storage_failure_is_500_and_retry_is_safe(client, db_path, webhook, monk
     real_save = AlertRepository.save
     calls = {"n": 0}
 
-    def flaky_save(self, alert):
+    def flaky_save(self, alert, fingerprint):
         calls["n"] += 1
         if calls["n"] == 2:
             raise sqlite3.OperationalError("disk I/O error")
-        return real_save(self, alert)
+        return real_save(self, alert, fingerprint)
 
     monkeypatch.setattr(AlertRepository, "save", flaky_save)
 
@@ -199,3 +200,39 @@ def test_health_lists_counters_per_source(client, webhook):
     assert set(body["ingest"]) == {"prom-prod-east", "prom-prod-west"}
     assert body["ingest"]["prom-prod-west"]["accepted"] == 1
     assert_conserved(client)
+
+
+# ---------- 指纹在接入时算好存下 ----------
+
+def stored_fingerprints(db_path):
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute(
+        "SELECT fingerprint, fingerprint_rule_id, fingerprint_rule_version, outcome FROM alerts ORDER BY id"
+    ).fetchall()
+    conn.close()
+    return rows
+
+
+def test_ingest_stores_fingerprint_with_matched_rule(client, db_path, webhook):
+    second = copy.deepcopy(webhook["alerts"][0])
+    second["labels"]["pod"] = "checkout-api-7d9f-zz9q1"  # 只差高基数标签
+    webhook["alerts"].append(second)
+    client.post(URL, json=webhook)
+
+    rows = stored_fingerprints(db_path)
+    assert len(rows) == 2
+    # 默认规则去掉了 pod：两条是不同的告警（label_hash 不同），但属于同一类问题（同一个指纹）
+    assert rows[0] == rows[1]
+    fp, rule_id, rule_version, outcome = rows[0]
+    assert (rule_id, rule_version, outcome) == ("default", 1, None)
+    assert len(fp) == 64  # SHA-256
+
+
+def test_ingest_counts_satisfy_conservation(client, db_path, webhook):
+    client.post(URL, json=webhook)
+    client.post(URL, json=webhook)  # 重复投递
+    client.post(URL, json={"alerts": [{"labels": {}}]})  # 坏告警被拒绝
+    conn = connect(db_path)  # 应用的连接属于服务线程，测试用自己的连接读
+    c = AlertRepository(conn).conservation()
+    conn.close()
+    assert c == {"received": 3, "rejected": 1, "duplicate": 1, "suppressed": 0, "attached": 0, "pending": 1}

@@ -32,7 +32,9 @@
 
 ## 不做
 
-- 不算关联指纹、不做关联、不开/关事件。`resolved` 只如实记录，怎么处理由 incidents 决定。
+- 不定义指纹规则、不做关联、不开/关事件。落库时调用 fingerprint 模块算好指纹一起存下
+  （一个请求内用同一份规则），之后 correlate 只读库里的指纹，不重算。
+  `resolved` 只如实记录，怎么处理由 correlate 决定。
 - 不处理发送方的 bug（ID 复用、重试时改时间戳等），只按内容判重。
 - 不在这里写 SQL：通过 repository 层落库（根目录第 11 条）。
 - 不丢弃能解析的告警；只有核心字段（service、alertname、startsAt）缺失才拒绝。

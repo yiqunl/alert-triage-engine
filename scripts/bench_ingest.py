@@ -16,11 +16,13 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from alert_triage.fingerprint.compute import FingerprintResult
 from alert_triage.ingest.model import Alert
 from alert_triage.ingest.quality import label_hash
 from alert_triage.storage.alerts import AlertRepository
 from alert_triage.storage.sqlite import connect
 
+FP = FingerprintResult("bench", "default", 1)  # 只测落库，指纹用固定值
 T0 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
 
 
@@ -51,7 +53,7 @@ def run(sync: str, alerts: list[Alert]) -> float:
         repo = AlertRepository(conn)
         start = time.perf_counter()
         for alert in alerts:
-            repo.save(alert)
+            repo.save(alert, FP)
         elapsed = time.perf_counter() - start
         conn.close()
     return elapsed

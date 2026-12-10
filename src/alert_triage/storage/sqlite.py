@@ -21,9 +21,21 @@ CREATE TABLE IF NOT EXISTS alerts (
     first_received_at  TEXT    NOT NULL,
     last_received_at   TEXT    NOT NULL,
     delivery_count     INTEGER NOT NULL DEFAULT 1,
+    -- 关联指纹：接入时按当时的规则算好存下，之后不再重算（规则变更不改写历史，第 13 条）
+    fingerprint              TEXT    NOT NULL,
+    fingerprint_rule_id      TEXT    NOT NULL,
+    fingerprint_rule_version INTEGER NOT NULL,
+    -- 关联结果（第 16 条）：空 = 待定（还在队列或聚合窗口里）；由 correlate 写入
+    outcome            TEXT    CHECK (outcome IN ('attached', 'suppressed')),
+    incident_id        INTEGER REFERENCES incidents(id),  -- 一条告警最多属于一个事件
     -- 幂等键（根目录第 2 条）：撞上这个索引就是重复投递
     UNIQUE (source, label_hash, starts_at, status)
 );
+-- 一个联合索引服务两类查询（每多一个索引，每次写入都要多更新一份，风暴时直接拖慢落库）：
+-- - correlate 按指纹查告警、查某指纹下待定的告警：直接定位；
+-- - 崩溃恢复找出所有待定（outcome 为空）的告警：扫这个索引，不回表，只在启动时做一次。
+-- 按 incident_id 查告警的索引，等第一个这样的查询出现时再加（见 design-journal）。
+CREATE INDEX IF NOT EXISTS alerts_by_fingerprint ON alerts (fingerprint, outcome);
 
 -- 接入计数，按来源分开统计。与 alerts 表没有外键，靠同一事务保持一致。
 CREATE TABLE IF NOT EXISTS ingest_counters (

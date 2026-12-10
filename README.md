@@ -36,6 +36,9 @@ uvicorn alert_triage.app:create_app --factory --port 8000
 The SQLite database path comes from `ALERT_TRIAGE_DB` (default `alert_triage.db`);
 tables are created on startup. Docker Compose is coming soon.
 
+The project has no schema migrations. If you pull a change that alters the tables, delete
+your local database file (`alert_triage.db` and its `-wal` / `-shm` files) and restart.
+
 ### Sending alerts from Prometheus Alertmanager
 
 The ingest endpoint accepts Alertmanager's webhook body as-is. Point a receiver at it

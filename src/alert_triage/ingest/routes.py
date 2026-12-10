@@ -13,6 +13,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from alert_triage.clock import Clock
+from alert_triage.fingerprint.compute import fingerprint
 from alert_triage.ingest.alertmanager import parse_webhook
 from alert_triage.ingest.generic import parse_generic
 from alert_triage.ingest.model import Alert, InvalidBody, Rejection
@@ -39,6 +40,8 @@ def build_router(clock: Clock) -> APIRouter:
 
 async def _ingest(request: Request, source: str, parse: Parser, clock: Clock) -> dict:
     repo: AlertRepository = request.app.state.repo
+    # 整个请求用同一份规则：处理中途重新加载规则，也不会让同一批告警用上两套规则
+    rules = request.app.state.rules.rules
     try:
         body = json.loads(await request.body())
         parsed = parse(body, source, clock)
@@ -51,5 +54,5 @@ async def _ingest(request: Request, source: str, parse: Parser, clock: Clock) ->
             repo.record_rejection(source)
             results.append({"index": index, "outcome": "rejected", "reason": item.reason})
         else:
-            results.append({"index": index, "outcome": repo.save(item)})
+            results.append({"index": index, "outcome": repo.save(item, fingerprint(item, rules))})
     return {"results": results}
