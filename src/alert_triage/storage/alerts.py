@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Literal
 
 from alert_triage.ingest.model import Alert
+from alert_triage.storage.sqlite import to_db_time
 
 SaveOutcome = Literal["accepted", "duplicate"]
 COUNTER_NAMES = ("received", "accepted", "duplicate", "rejected")
@@ -43,15 +44,15 @@ class AlertRepository:
                     (
                         alert.source,
                         alert.label_hash,
-                        _ts(alert.starts_at),
+                        to_db_time(alert.starts_at),
                         alert.status,
-                        _ts(alert.ends_at) if alert.ends_at else None,
+                        to_db_time(alert.ends_at) if alert.ends_at else None,
                         json.dumps(alert.labels, sort_keys=True),
                         json.dumps(alert.annotations, sort_keys=True),
                         json.dumps(list(alert.quality_flags)),
                         alert.source_ref,
-                        _ts(alert.received_at),
-                        _ts(alert.received_at),
+                        to_db_time(alert.received_at),
+                        to_db_time(alert.received_at),
                     ),
                 )
                 outcome: SaveOutcome = "accepted"
@@ -65,10 +66,10 @@ class AlertRepository:
                      WHERE source = ? AND label_hash = ? AND starts_at = ? AND status = ?
                     """,
                     (
-                        _ts(alert.received_at),
+                        to_db_time(alert.received_at),
                         alert.source,
                         alert.label_hash,
-                        _ts(alert.starts_at),
+                        to_db_time(alert.starts_at),
                         alert.status,
                     ),
                 )
@@ -115,7 +116,7 @@ class AlertRepository:
             SELECT * FROM alerts
              WHERE source = ? AND label_hash = ? AND starts_at = ? AND status = ?
             """,
-            (source, label_hash, _ts(starts_at), status),
+            (source, label_hash, to_db_time(starts_at), status),
         ).fetchone()
         return _to_stored(row) if row else None
 
@@ -127,11 +128,6 @@ class AlertRepository:
             """,
             (source, name),
         )
-
-
-def _ts(value: datetime) -> str:
-    # 固定精确到微秒，保证字符串比较（UNIQUE、MAX）与时间先后一致。
-    return value.isoformat(timespec="microseconds")
 
 
 def _to_stored(row: sqlite3.Row) -> StoredAlert:
