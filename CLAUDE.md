@@ -84,10 +84,19 @@ docs/
 
 ## 核心设计规则（改动前先讨论）
 
-1. **指纹** = hash(service + metric + 规范化后的标签)。高基数标签（instance、pod、IP、
-   request id）不进指纹，只保留在告警明细里。指纹管归类，明细管定位。
-2. **幂等**：接入是 at-least-once。幂等键 = 指纹 + 来源事件 ID，用 UNIQUE 索引兜底。
-   重复投递只更新计数和最后出现时间。
+0. **内部告警模型** = Prometheus 单条告警结构（`status`、`labels`、`annotations`、
+   `startsAt`、`endsAt`）+ 接入元数据（`source`、`label_hash`、`received_at`、
+   `delivery_count`、`quality_flags`）。元数据不放进 `labels`。`generic` 格式在接入时
+   转换成这个结构。
+1. **指纹**（关联用，回答"是不是同一类问题"）= hash(选定的 labels)。选哪些 labels 由服务端
+   规则文件按 scope 配置（`include_labels` / `exclude_labels`），团队可提需求调粗或调细；
+   默认规则去掉高基数标签（instance、pod、IP、request id），它们只保留在告警明细里。
+   指纹管归类，明细管定位。
+2. **幂等**（接入用，回答"是不是同一次投递"）：接入是 at-least-once。
+   幂等键 = `(source, label_hash, startsAt, status)`，其中 `label_hash` 由服务端对
+   **全部** labels（排序后）计算，不可配置，也不使用发送方提供的 ID 或 fingerprint。
+   用 UNIQUE 索引兜底。重复投递只更新 `delivery_count` 和最后收到时间，不交给下游。
+   `label_hash` 和关联指纹是两个东西，命名不能混用。
 3. **关联**：以规则为主（可解释、可测试），时间窗口为辅。滑动窗口；静默期满后关闭事件。
 4. **二级关联（级联）简化版是必做项，不是可选项**：用静态依赖图（如 gateway -> app -> db）
    把下游事件挂到上游父事件下，根因取组内最上游服务，父事件只 page 一次、子事件 owner
@@ -119,8 +128,9 @@ docs/
 13. **规则**：每条关联/抑制规则都有 `id`、`version`、`priority` 和显式的 `scope`
     （默认只作用于单个 service；全局规则必须显式标记）。事件记录命中的规则 id + 版本。
     规则变更不改写已生成的事件。
-14. **人工操作优先**：手动 ack/拆分会给事件设 `manual_lock`；自动逻辑可以往被锁的事件
-    追加告警，但不能改变它的归属和状态。
+14. **人工操作优先**：手动 ack / 拆分 / 重开会给事件设 `manual_lock`；自动逻辑可以往
+    被锁的事件追加告警，但不能改变它的归属和状态。手动重开 = 事件从 `resolved` 回到
+    `open`，时间线记"手动重开"，不引入新状态。
 15. **自监控**：内部计数器（接入速率、队列深度、关联延迟、被抑制数、拒绝数）和
     `/health` 端点。
 16. **守恒不变量**：任意时刻，
@@ -138,7 +148,7 @@ docs/
 守恒不变量断言。
 
 **做简化版**：规范化（两种来源格式 + `clock_suspect`）、规则的 priority/version/scope
-字段（不做规则管理界面）、计数器 + `/health`、`manual_lock` + 拆分（不做合并）、
+字段（不做规则管理界面）、计数器 + `/health`、`manual_lock` + 拆分 + 手动重开（不做合并）、
 场景录制与回放（热更新只做"重新加载规则文件"）、二级关联（静态依赖图挂父子事件、
 根因取最上游、不做 re-root，见核心设计规则第 4 条）。
 
