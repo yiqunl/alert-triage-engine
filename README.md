@@ -36,6 +36,40 @@ uvicorn alert_triage.app:create_app --factory --port 8000
 The SQLite database path comes from `ALERT_TRIAGE_DB` (default `alert_triage.db`);
 tables are created on startup. Docker Compose is coming soon.
 
+Correlation runs in the background inside the same process: every accepted alert is queued
+by fingerprint and a loop turns the queue into incidents a fraction of a second later. Alerts
+that were stored but not yet correlated when the service stopped are picked up again on
+startup.
+
+### Health and self-monitoring
+
+`GET /health` shows what the service is doing and whether any alert went missing:
+
+```json
+{
+  "ingest_rate_per_second": 120.5,
+  "correlate": {
+    "queue_depth": 3,
+    "oldest_queued_seconds": 0.4,
+    "held_fingerprints": 2,
+    "errors": 0,
+    "suppressed_by_reason": {"already_resolved": 1}
+  },
+  "conservation": {
+    "received": 900, "rejected": 2, "duplicate": 40, "suppressed": 1,
+    "attached": 850, "pending": 7, "balanced": true
+  }
+}
+```
+
+- `ingest_rate_per_second`: alerts received per second, averaged over the last 60 seconds.
+- `oldest_queued_seconds`: how long the oldest queued fingerprint has waited, which is the
+  correlation lag. During a storm it rises while ingest keeps accepting alerts.
+- `conservation`: every received alert is in exactly one bucket. `balanced` is false only if
+  an alert went missing, which should never happen.
+
+The response also lists the active rules and the per-source ingest counters.
+
 The project has no schema migrations. If you pull a change that alters the tables, delete
 your local database file (`alert_triage.db` and its `-wal` / `-shm` files) and restart.
 

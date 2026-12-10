@@ -51,11 +51,17 @@ async def _ingest(request: Request, source: str, parse: Parser, clock: Clock) ->
 
     # 整个请求一个事务落库（见 AlertRepository.save_batch）：要么全部落库，要么返回 500 让发送方重试
     alerts = [item for item in parsed if isinstance(item, Alert)]
-    outcomes = iter(repo.save_batch(
-        source,
-        [(alert, fingerprint(alert, rules)) for alert in alerts],
-        rejected=len(parsed) - len(alerts),
-    ))
+    pairs = [(alert, fingerprint(alert, rules)) for alert in alerts]
+    saved = repo.save_batch(source, pairs, rejected=len(parsed) - len(alerts))
+
+    # 落库已提交，再交给关联引擎：只是放进内存队列（按指纹合并），不拖慢响应。
+    # 重复投递和被拒绝的不交给下游（根目录第 2 条）。在这两步之间崩溃也不丢：重启时 recover() 会重新入队。
+    engine = request.app.state.engine
+    for (_, result), outcome in zip(pairs, saved):
+        if outcome == "accepted":
+            engine.submit(result.fingerprint)
+    request.app.state.ingest_rate.record(len(parsed))
+    outcomes = iter(saved)
 
     # 按请求里的原顺序给出每条的结果；outcomes 与 alerts 一一对应、顺序相同
     results = []

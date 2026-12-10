@@ -19,6 +19,14 @@
     停机期间到期的，重启后由 `tick()` 补处理。
 - 实现：`engine.py` 的 `CorrelationEngine`——`submit()`、`drain(max_fingerprints)`、
   `recover()`、`queue_depth`。**一个指纹一个事务**（storage 的可嵌套 `transaction()`）。
+- **接进服务**（`runner.py` + `app.py`，Colin 的决定）：后台循环和接入跑在同一个事件循环线程、
+  共用同一个 SQLite 连接。`CorrelationRunner.step()` 每一片 drain 最多 100 个指纹、每秒 tick 一次，
+  有积压时只让出一次事件循环就继续，没有积压时等 0.2 秒。启动时先 `recover()` 再启动循环；
+  关闭时取消任务（取消发生在 await 处，一片总会做完）。出错只记日志和 `errors` 计数，不让循环停下。
+  测试传 `correlate_interval=None` 关掉循环，通过 `client.portal.call(runner.step)` 在应用线程里调用。
+- **自监控**（/health，根目录第 15 条）：队列深度、关联延迟 = 队列里最老一项的等待时间
+  （`oldest_queued_age()`，队列项记首次提交时间，O(1)）、held 指纹数、错误数、按原因的抑制数、
+  守恒等式及 `balanced`。
   指纹先出队再处理：出错时事务回滚、告警仍待定，不会卡在队首反复失败，由 `recover()` 重做。
 
 ## 一级关联（根目录第 3、8、10 条）

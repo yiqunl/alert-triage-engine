@@ -16,7 +16,8 @@
 """
 
 from collections import defaultdict
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from alert_triage.clock import Clock
 from alert_triage.correlate.rules import CorrelateSettings, settings_for
@@ -37,6 +38,14 @@ HELD = object()  # 8b：告警留在聚合里待定（outcome = held）
 MISSING = "<missing>"  # 告警没有 severity 标签时，时间线里记的"原值"
 
 
+@dataclass
+class _Queued:
+    """队列里的一项：第一次提交的时间（算关联延迟），以及合并进来的提交次数。"""
+
+    since: datetime
+    submits: int = 0
+
+
 class CorrelationEngine:
     def __init__(self, conn, rulebooks: dict[str, RuleBook], clock: Clock) -> None:
         self._conn = conn
@@ -44,9 +53,10 @@ class CorrelationEngine:
         self._incidents = IncidentService(IncidentRepository(conn))
         self._rulebooks = rulebooks  # 每次处理时读当前规则，重新加载规则后立即生效
         self._clock = clock
-        # 指纹 -> 合并进来的提交次数。dict 保持插入顺序，即先进先出。
+        # 指纹 -> 队列项（第一次提交的时间、合并进来的提交次数，根目录第 9 条的"每个指纹一个计数器"）。
+        # dict 保持插入顺序，即先进先出，第一项就是等得最久的。
         # 计数只用于观察（风暴时合并了多少次），处理时以库里的待定告警为准。
-        self._queue: dict[str, int] = {}
+        self._queue: dict[str, _Queued] = {}
         # 8b：还有告警在聚合里待定的指纹，tick() 重新评估它们（hold 是否到期）。
         # 能从库里重建：recover() 把所有待定告警的指纹重新入队，drain 之后这个集合就恢复了。
         self._held: set[str] = set()
@@ -54,13 +64,28 @@ class CorrelationEngine:
     # ---------- 队列 ----------
 
     def submit(self, fingerprint: str) -> None:
-        """告警落库后调用。同一指纹已在队列里时只加计数，不重复排队。"""
-        self._queue[fingerprint] = self._queue.get(fingerprint, 0) + 1
+        """告警落库后调用。同一指纹已在队列里时只加计数，不重复排队，保留第一次提交的时间。"""
+        entry = self._queue.setdefault(fingerprint, _Queued(since=self._clock.now()))
+        entry.submits += 1
 
     @property
     def queue_depth(self) -> int:
         """队列里不同指纹的个数（/health 自监控用）。"""
         return len(self._queue)
+
+    @property
+    def held_fingerprints(self) -> int:
+        """还有告警在 8b 聚合里待定的指纹个数（/health 自监控用）。"""
+        return len(self._held)
+
+    def oldest_queued_age(self) -> timedelta | None:
+        """队列里等得最久的一项已经等了多久——关联延迟（根目录第 15 条）。队列为空返回 None。
+
+        风暴时它会上升：这正是背压在起作用，接入照常、关联晚一点。
+        """
+        if not self._queue:
+            return None
+        return self._clock.now() - next(iter(self._queue.values())).since
 
     def recover(self) -> int:
         """启动时调用：把库里所有待定告警的指纹重新入队，返回入队的指纹数。"""

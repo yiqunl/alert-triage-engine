@@ -40,7 +40,7 @@ def rules_file(tmp_path):
 
 @pytest.fixture
 def client(tmp_path, rules_file):
-    app = create_app(db_path=str(tmp_path / "a.db"), clock=FakeClock(NOW), rules_path=str(rules_file))
+    app = create_app(db_path=str(tmp_path / "a.db"), clock=FakeClock(NOW), rules_path=str(rules_file), correlate_interval=None)
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
 
@@ -146,7 +146,7 @@ def test_dependency_graph_with_a_cycle_is_422_and_keeps_old_graph(tmp_path, rule
     graph = tmp_path / "dependencies.toml"
     graph.write_text('version = 1\nlink_window_minutes = 15\n[depends_on]\na = ["b"]\n', encoding="utf-8")
     app = create_app(db_path=str(tmp_path / "g.db"), clock=FakeClock(NOW), rules_path=str(rules_file),
-                     dependencies_path=str(graph))
+                     dependencies_path=str(graph), correlate_interval=None)
     with TestClient(app) as c:
         graph.write_text('version = 2\nlink_window_minutes = 15\n[depends_on]\na = ["b"]\nb = ["a"]\n',
                          encoding="utf-8")

@@ -31,7 +31,7 @@ def db_path(tmp_path):
 
 @pytest.fixture
 def client(db_path):
-    app = create_app(db_path=db_path, clock=FakeClock(NOW))
+    app = create_app(db_path=db_path, clock=FakeClock(NOW), correlate_interval=None)
     # with 语句会触发 lifespan：启动时打开数据库连接，结束时关闭
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
