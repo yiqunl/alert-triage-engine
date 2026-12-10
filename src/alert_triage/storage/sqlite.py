@@ -39,5 +39,9 @@ def connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")  # 内存数据库会忽略，返回 memory
+    # WAL 模式下 NORMAL 是 SQLite 官方推荐搭配：不再每次提交都 fsync。
+    # 程序崩溃不丢数据；整机断电可能丢最近一小段已提交的数据（数据库不会损坏）。
+    # 实测写入能力约提升 7 倍（scripts/bench_ingest.py）。取舍见 design-journal。
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(SCHEMA)
     return conn
