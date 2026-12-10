@@ -143,6 +143,23 @@ global rule, which must set them all. Reload it with
 > The reload endpoints have no authentication. They are meant for the demo; a production
 > deployment must put them behind auth.
 
+## How alerts become incidents
+
+Every stored alert is handed to the correlation engine, which queues work per fingerprint:
+during a storm, thousands of alerts with one fingerprint are a single queue entry. For each
+fingerprint the engine decides, in one transaction, where each pending alert goes:
+
+- A firing alert joins the fingerprint's open incident, reopens a recently resolved one, or
+  opens a new incident immediately. A more severe alert raises the incident's severity.
+- A resolved alert joins the incident of the firing alert it ends.
+- Alerts that should not open anything are *suppressed*, never dropped, and the reason is
+  stored: `resolved_without_incident` (a resolved with no matching firing) or
+  `already_resolved` (a firing that arrives after its own resolved, e.g. after a retry).
+
+Every received alert is always in exactly one bucket: rejected, duplicate, suppressed,
+attached to an incident, or still pending. The engine's queue lives in memory, but it can be
+rebuilt from the pending alerts in the database after a crash.
+
 ## Incident lifecycle
 
 An incident has exactly three states: `open`, `ack` and `resolved`. The only

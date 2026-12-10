@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS alerts (
     -- 关联结果（第 16 条）：空 = 待定（还在队列或聚合窗口里）；由 correlate 写入
     outcome            TEXT    CHECK (outcome IN ('attached', 'suppressed')),
     incident_id        INTEGER REFERENCES incidents(id),  -- 一条告警最多属于一个事件
+    suppress_reason    TEXT,  -- 被抑制的原因，抑制数按原因始终可见（根目录第 5 条）
+    CHECK (outcome IS NOT 'attached' OR incident_id IS NOT NULL),
+    CHECK (suppress_reason IS NULL OR outcome = 'suppressed'),
     -- 幂等键（根目录第 2 条）：撞上这个索引就是重复投递
     UNIQUE (source, label_hash, starts_at, status)
 );

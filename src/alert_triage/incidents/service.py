@@ -34,7 +34,9 @@ class IncidentService:
         now: datetime,
         correlate_rule: tuple[str, int] | None = None,
         recurrence_of: int | None = None,
+        raw_severity: str | None = None,
     ) -> Incident:
+        """开事件。raw_severity：告警的 severity 标签无法识别时传入原值，记进时间线。"""
         _check_severity(severity)
         incident = Incident(
             fingerprint=fingerprint,
@@ -52,6 +54,8 @@ class IncidentService:
         detail = {"severity": severity, "fingerprint_rule": list(fingerprint_rule)}
         if correlate_rule:
             detail["correlate_rule"] = list(correlate_rule)
+        if raw_severity is not None:
+            detail["raw_severity"] = raw_severity
         original_entry = None
         if recurrence_of:
             # 复发：新事件注明"复发自"，原事件同时追加"复发为"（同一事务）
@@ -60,6 +64,9 @@ class IncidentService:
         return self._repo.create(
             incident, TimelineEntry(at=now, kind=m.OPENED, detail=detail), original_entry
         )
+
+    def get(self, incident_id: int) -> Incident | None:
+        return self._repo.get(incident_id)
 
     def match_fingerprint(
         self, fingerprint: str, *, now: datetime, reopen_window: timedelta = m.DEFAULT_REOPEN_WINDOW

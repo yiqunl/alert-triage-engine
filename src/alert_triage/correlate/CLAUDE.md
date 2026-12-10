@@ -16,6 +16,9 @@
   - "更新事件"和"写 `outcome`"在同一个事务里，崩溃后要么重做、要么已完成，不会处理两次。
   - 8b 窗口、8c 静默期、8d flapping 计数都从库里的时间戳推算，不用内存计时器；
     停机期间过期的窗口，重启后由 `tick()` 补处理。
+- 实现：`engine.py` 的 `CorrelationEngine`——`submit()`、`drain(max_fingerprints)`、
+  `recover()`、`queue_depth`。**一个指纹一个事务**（storage 的可嵌套 `transaction()`）。
+  指纹先出队再处理：出错时事务回滚、告警仍待定，不会卡在队首反复失败，由 `recover()` 重做。
 
 ## 一级关联（根目录第 3、8、10 条）
 
@@ -25,6 +28,17 @@
   - RECURRENCE：被锁事件已人工关闭，不重开；新开事件并标 `recurrence_of`，两边时间线互相注明。
   - NEW：按第 8 条决定是否开事件。
   REOPEN、RECURRENCE、NEW 只由 firing 触发；只有 resolved 的告警不开也不重开事件。
+- 归入已有事件时，告警的严重度更高就升级事件（默认指纹规则保留 severity 标签，同一指纹的
+  告警级别相同，只有团队把 severity 排除出指纹时才会发生）。
+- **resolved 跟着它对应的 firing 走**：归入同一来源、同一 `label_hash`、开始不晚于它结束的
+  最近一条已归入的 firing 所在的事件（即使事件已关闭）；找不到 -> 抑制，原因
+  `resolved_without_incident`。
+- **乱序（Colin 选方案 2）**：firing 到达时，同一次故障的 resolved 已经先到了
+  （同一来源、同一 `label_hash`、resolved 的结束不早于 firing 的开始、收到得更早）
+  -> 这条 firing 已经过时，不开事件，抑制，原因 `already_resolved`。
+- "同一条告警"限定同一来源：一个来源的 firing 由它自己的 resolved 结束；查询因此走幂等键的
+  唯一索引，单指纹风暴的处理不会退化成平方级（有查询计划测试和 `scripts/bench_correlate.py`）。
+- 被抑制的告警记 `suppress_reason`，`AlertRepository.suppressed_by_reason()` 按原因计数。
 - **开事件时的严重度**：用 incidents 的 `normalize_severity()` 把告警的 severity 标签转成
   P1–P4；不认识或缺失按 P3，并在 "opened" 时间线里记下原值。
 - **8a 默认**：没有聚合规则的告警，第一条 firing 就开事件。
@@ -71,7 +85,8 @@
   同一节点重复不算多个成员；单节点超过 `hold_minutes` 开低级别事件；窗口内恢复 -> 抑制
 - 静默期内再次 firing 不重新通知；同一告警 N 分钟内第 M 次 firing -> flapping
 - `startsAt` 很久以前的告警照常关联（活跃看处理时间）；乱序到达
-- resolved 先于 firing 到达
+- resolved 先于 firing 到达（同批 / 跨批）；同一批里 firing 在前、resolved 在后是正常顺序；
+  上一次故障的 resolved 不影响下一次；别的成员、别的来源的 resolved 不算
 - 被锁事件不被自动改状态；被锁事件静默满 X 只提醒一次、不关闭
 - match_fingerprint 四种结果各走对应分支；被锁事件关闭后复发 -> 新事件且互相注明
 - 崩溃恢复：submit 后、drain 前丢掉引擎，用同一个库新建引擎 -> 结果与没崩溃时完全相同；

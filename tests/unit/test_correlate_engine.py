@@ -1,0 +1,477 @@
+"""关联引擎（增量 2c）：合并队列、drain、8a 一级关联、resolved 的归属、乱序、崩溃恢复、守恒。
+
+告警走真实的落库和指纹计算（默认规则文件），时钟用 FakeClock 显式推进，不 sleep。
+"""
+
+import sqlite3
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from alert_triage.clock import FakeClock
+from alert_triage.correlate import engine as e
+from alert_triage.correlate.engine import CorrelationEngine
+from alert_triage.correlate.rules import load_rules as load_correlate_rules
+from alert_triage.correlate.rules import parse_rules as parse_correlate_rules
+from alert_triage.fingerprint.compute import fingerprint
+from alert_triage.fingerprint.rules import load_rules as load_fingerprint_rules
+from alert_triage.fingerprint.rules import parse_rules as parse_fingerprint_rules
+from alert_triage.incidents import model as m
+from alert_triage.incidents.service import IncidentService
+from alert_triage.ingest.model import Alert
+from alert_triage.ingest.quality import label_hash
+from alert_triage.storage.alerts import CONSERVATION_PARTS, AlertRepository
+from alert_triage.storage.incidents import IncidentRepository
+from alert_triage.storage.sqlite import connect
+
+RULES_DIR = Path(__file__).parents[2] / "rules"
+FINGERPRINT_RULES = load_fingerprint_rules(RULES_DIR / "fingerprint.toml")
+T0 = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+
+
+# ---------- 夹具与工具 ----------
+
+@pytest.fixture
+def db(tmp_path):
+    return str(tmp_path / "engine.db")
+
+
+@pytest.fixture
+def conn(db):
+    c = connect(db)
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def clock():
+    return FakeClock(T0)
+
+
+def rulebooks(correlate_rules=None):
+    return {"correlate": SimpleNamespace(rules=correlate_rules or load_correlate_rules(RULES_DIR / "correlate.toml"))}
+
+
+@pytest.fixture
+def engine(conn, clock):
+    return CorrelationEngine(conn, rulebooks(), clock)
+
+
+def make_alert(clock, *, pod="p1", status="firing", severity="P2", service="checkout-api",
+               alertname="HighLatency", starts_at=None, ends_at=None, **extra_labels) -> Alert:
+    labels = {"service": service, "alertname": alertname, "pod": pod, **extra_labels}
+    if severity is not None:
+        labels["severity"] = severity
+    starts_at = starts_at or clock.now() - timedelta(minutes=1)
+    if status == "resolved" and ends_at is None:
+        ends_at = clock.now()
+    return Alert(
+        status=status, labels=labels, annotations={}, starts_at=starts_at, ends_at=ends_at,
+        source="prom", label_hash=label_hash(labels), received_at=clock.now(),
+    )
+
+
+def ingest(conn, engine, *alerts, fingerprint_rules=FINGERPRINT_RULES):
+    """模拟接入：一个请求落库，再把接收的告警提交给引擎。"""
+    pairs = [(a, fingerprint(a, fingerprint_rules)) for a in alerts]
+    outcomes = AlertRepository(conn).save_batch("prom", pairs)
+    for (_, fp), outcome in zip(pairs, outcomes):
+        if outcome == "accepted":
+            engine.submit(fp.fingerprint)
+    return pairs
+
+
+def rows(conn):
+    return conn.execute(
+        "SELECT json_extract(labels, '$.pod') AS pod, status, outcome, incident_id, suppress_reason"
+        " FROM alerts ORDER BY id"
+    ).fetchall()
+
+
+def incidents(conn):
+    return conn.execute("SELECT id, status, severity, fingerprint FROM incidents ORDER BY id").fetchall()
+
+
+def timeline(conn, incident_id):
+    return [(entry.kind, entry.detail) for entry in IncidentRepository(conn).timeline(incident_id)]
+
+
+def assert_conserved(conn):
+    c = AlertRepository(conn).conservation()
+    assert c["received"] == sum(c[part] for part in CONSERVATION_PARTS), c
+    return c
+
+
+# ---------- 队列与 drain ----------
+
+def test_drain_on_empty_queue_does_nothing(engine, conn):
+    assert engine.drain() == 0
+    assert incidents(conn) == []
+
+
+def test_storm_on_one_fingerprint_is_one_queue_entry_and_one_incident(engine, conn, clock):
+    storm = [make_alert(clock, pod=f"pod-{i}") for i in range(1000)]
+    ingest(conn, engine, *storm)
+    assert engine.queue_depth == 1  # 1000 条告警，按指纹合并成 1 项
+
+    assert engine.drain() == 1
+    assert len(incidents(conn)) == 1
+    assert {r["outcome"] for r in rows(conn)} == {"attached"}
+    # 批量归入只记一条时间线
+    assert timeline(conn, 1) == [
+        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 1], "correlate_rule": ["default", 1]}),
+        (m.ALERTS_ATTACHED, {"count": 1000, "members": 1000}),
+    ]
+    assert assert_conserved(conn)["pending"] == 0
+
+
+def test_drain_budget_processes_fingerprints_first_in_first_out(engine, conn, clock):
+    ingest(conn, engine, make_alert(clock, alertname="A"))
+    ingest(conn, engine, make_alert(clock, alertname="B"))
+    ingest(conn, engine, make_alert(clock, alertname="A", pod="p2"))  # 合并进已在队列里的 A
+    assert engine.queue_depth == 2
+
+    assert engine.drain(max_fingerprints=1) == 1
+    names = conn.execute("SELECT alertname FROM incidents").fetchall()
+    assert [n["alertname"] for n in names] == ["A"]
+    assert engine.queue_depth == 1
+    # 中途：B 还在队列里，守恒照样成立
+    assert assert_conserved(conn)["pending"] == 1
+
+    engine.drain()
+    assert assert_conserved(conn)["pending"] == 0
+
+
+def test_alerts_arriving_while_queued_are_processed_in_the_same_pass(engine, conn, clock):
+    """入队后、处理前又来了同指纹的告警：处理时以库里的待定告警为准，一次处理完。"""
+    ingest(conn, engine, make_alert(clock, pod="p1"))
+    ingest(conn, engine, make_alert(clock, pod="p2"))
+    engine.drain()
+    assert len(incidents(conn)) == 1
+    assert [r["outcome"] for r in rows(conn)] == ["attached", "attached"]
+
+
+# ---------- 8a：第一条 firing 立即开事件 ----------
+
+def test_single_firing_opens_an_incident_immediately(engine, conn, clock):
+    ingest(conn, engine, make_alert(clock, severity="critical"))
+    engine.drain()
+    (incident,) = incidents(conn)
+    assert (incident["status"], incident["severity"]) == ("open", "P1")
+    assert rows(conn)[0]["incident_id"] == incident["id"]
+
+
+@pytest.mark.parametrize(("raw", "recorded"), [("page", "page"), (None, e.MISSING)])
+def test_unknown_or_missing_severity_opens_as_p3_and_notes_the_raw_value(engine, conn, clock, raw, recorded):
+    ingest(conn, engine, make_alert(clock, severity=raw))
+    engine.drain()
+    assert incidents(conn)[0]["severity"] == "P3"
+    opened = timeline(conn, 1)[0][1]
+    assert opened["raw_severity"] == recorded
+
+
+# 默认指纹规则保留 severity 标签，不同级别的同名告警是不同的指纹，不会进同一个事件。
+# 升级只在团队把 severity 排除出指纹时发生。
+WITHOUT_SEVERITY = parse_fingerprint_rules({"rules": [
+    {"id": "default", "version": 1, "priority": 0, "scope": {"global": True}, "exclude_labels": ["pod", "severity"]},
+]})
+
+
+def test_more_severe_alert_escalates_the_incident(engine, conn, clock):
+    ingest(conn, engine, make_alert(clock, pod="p1", severity="P3"), fingerprint_rules=WITHOUT_SEVERITY)
+    engine.drain()
+    ingest(conn, engine, make_alert(clock, pod="p2", severity="P1"), make_alert(clock, pod="p3", severity="P4"),
+           fingerprint_rules=WITHOUT_SEVERITY)
+    engine.drain()
+    assert incidents(conn)[0]["severity"] == "P1"
+    kinds = [kind for kind, _ in timeline(conn, 1)]
+    assert kinds == [m.OPENED, m.ALERTS_ATTACHED, m.ESCALATED, m.ALERTS_ATTACHED]
+
+
+def test_different_fingerprints_open_separate_incidents(engine, conn, clock):
+    ingest(conn, engine, make_alert(clock, alertname="HighLatency"), make_alert(clock, alertname="HighErrorRate"))
+    engine.drain()
+    assert len(incidents(conn)) == 2
+
+
+def test_alert_that_started_long_ago_is_correlated_normally(engine, conn, clock):
+    """告警是状态：startsAt 一天前很正常（长时间故障、重启后首次收到），照常开事件。"""
+    ingest(conn, engine, make_alert(clock, starts_at=T0 - timedelta(days=1)))
+    engine.drain()
+    assert incidents(conn)[0]["status"] == "open"
+
+
+def test_locked_active_incident_still_receives_alerts(engine, conn, clock):
+    ingest(conn, engine, make_alert(clock, pod="p1"))
+    engine.drain()
+    svc = IncidentService(IncidentRepository(conn))
+    svc.ack(svc.get(1), actor="colin", now=clock.now())
+    ingest(conn, engine, make_alert(clock, pod="p2"))
+    engine.drain()
+    assert [r["incident_id"] for r in rows(conn)] == [1, 1]
+    assert incidents(conn)[0]["status"] == "ack"
+
+
+# ---------- 重开窗口：重开 / 复发 / 新建 ----------
+
+def resolve_incident(conn, clock, *, manual=False):
+    svc = IncidentService(IncidentRepository(conn))
+    incident = svc.get(1)
+    if manual:
+        svc.resolve(svc.ack(incident, actor="colin", now=clock.now()), actor="colin", now=clock.now())
+    else:
+        svc.auto_resolve(incident, now=clock.now())
+
+
+def test_firing_within_reopen_window_reopens_the_incident(engine, conn, clock):
+    ingest(conn, engine, make_alert(clock))
+    engine.drain()
+    resolve_incident(conn, clock)
+    clock.advance(30 * 60)  # 恰好在 30 分钟窗口的边界上
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))
+    engine.drain()
+    assert [(i["id"], i["status"]) for i in incidents(conn)] == [(1, "open")]
+    assert m.REOPENED in [kind for kind, _ in timeline(conn, 1)]
+
+
+def test_firing_after_reopen_window_opens_a_new_incident(engine, conn, clock):
+    ingest(conn, engine, make_alert(clock))
+    engine.drain()
+    resolve_incident(conn, clock)
+    clock.advance(30 * 60 + 1)  # 刚过窗口
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))
+    engine.drain()
+    assert [(i["id"], i["status"]) for i in incidents(conn)] == [(1, "resolved"), (2, "open")]
+
+
+def test_reopen_window_comes_from_correlate_rules(conn, clock):
+    rules = parse_correlate_rules({"rules": [
+        {"id": "default", "version": 1, "priority": 0, "scope": {"global": True}, "reopen_window_minutes": 30},
+        {"id": "checkout", "version": 3, "priority": 10, "scope": {"service": "checkout-api"},
+         "reopen_window_minutes": 120},
+    ]})
+    engine = CorrelationEngine(conn, rulebooks(rules), clock)
+    ingest(conn, engine, make_alert(clock))
+    engine.drain()
+    resolve_incident(conn, clock)
+    clock.advance(90 * 60)
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))
+    engine.drain()
+    assert [i["id"] for i in incidents(conn)] == [1]  # 120 分钟窗口内：重开
+    row = conn.execute("SELECT correlate_rule_id, correlate_rule_version FROM incidents").fetchone()
+    assert tuple(row) == ("checkout", 3)
+
+
+def test_recurrence_of_manually_resolved_incident_opens_a_linked_new_incident(engine, conn, clock):
+    ingest(conn, engine, make_alert(clock))
+    engine.drain()
+    resolve_incident(conn, clock, manual=True)
+    clock.advance(10 * 60)
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))
+    engine.drain()
+    assert [(i["id"], i["status"]) for i in incidents(conn)] == [(1, "resolved"), (2, "open")]
+    assert timeline(conn, 2)[0][1]["recurrence_of"] == 1
+    assert (m.RECURRED_AS, {"incident": 2}) in timeline(conn, 1)
+
+
+# ---------- resolved 的归属与乱序 ----------
+
+def test_resolved_follows_its_firing_into_the_incident(engine, conn, clock):
+    firing = make_alert(clock)
+    ingest(conn, engine, firing)
+    engine.drain()
+    clock.advance(60)
+    ingest(conn, engine, make_alert(clock, status="resolved", starts_at=firing.starts_at))
+    engine.drain()
+    assert [(r["status"], r["outcome"], r["incident_id"]) for r in rows(conn)] == [
+        ("firing", "attached", 1), ("resolved", "attached", 1),
+    ]
+
+
+def test_resolved_attaches_even_when_the_incident_is_already_closed(engine, conn, clock):
+    """Alertmanager 恢复后还会补发几次 resolved：照样归入原事件，不改事件状态。"""
+    firing = make_alert(clock)
+    ingest(conn, engine, firing)
+    engine.drain()
+    resolve_incident(conn, clock)
+    ingest(conn, engine, make_alert(clock, status="resolved", starts_at=firing.starts_at))
+    engine.drain()
+    assert rows(conn)[1]["incident_id"] == 1
+    assert incidents(conn)[0]["status"] == "resolved"
+
+
+def test_firing_and_its_resolved_in_one_batch(engine, conn, clock):
+    firing = make_alert(clock)
+    ingest(conn, engine, firing, make_alert(clock, status="resolved", starts_at=firing.starts_at))
+    engine.drain()
+    assert [r["outcome"] for r in rows(conn)] == ["attached", "attached"]
+
+
+def test_resolved_without_any_firing_is_suppressed_with_reason(engine, conn, clock):
+    ingest(conn, engine, make_alert(clock, status="resolved"))
+    engine.drain()
+    assert incidents(conn) == []
+    assert rows(conn)[0]["suppress_reason"] == e.RESOLVED_WITHOUT_INCIDENT
+    assert AlertRepository(conn).suppressed_by_reason() == {e.RESOLVED_WITHOUT_INCIDENT: 1}
+    assert assert_conserved(conn)["suppressed"] == 1
+
+
+def test_resolved_before_firing_suppresses_the_stale_firing(engine, conn, clock):
+    """乱序（方案 2）：同一次故障的 resolved 先到，之后到的 firing 已过时，不开事件。"""
+    starts = clock.now() - timedelta(minutes=5)
+    ingest(conn, engine, make_alert(clock, status="resolved", starts_at=starts))
+    clock.advance(10)
+    ingest(conn, engine, make_alert(clock, starts_at=starts))
+    engine.drain()
+    assert incidents(conn) == []
+    assert [r["suppress_reason"] for r in rows(conn)] == [e.RESOLVED_WITHOUT_INCIDENT, e.ALREADY_RESOLVED]
+    assert assert_conserved(conn)["suppressed"] == 2
+
+
+def test_resolved_before_firing_across_separate_drains(engine, conn, clock):
+    starts = clock.now() - timedelta(minutes=5)
+    ingest(conn, engine, make_alert(clock, status="resolved", starts_at=starts))
+    engine.drain()
+    ingest(conn, engine, make_alert(clock, starts_at=starts))
+    engine.drain()
+    assert incidents(conn) == []
+
+
+def test_new_occurrence_after_an_earlier_resolved_opens_an_incident(engine, conn, clock):
+    """上一次故障的 resolved 不影响下一次：firing 的开始晚于 resolved 的结束，就是新的故障。"""
+    ingest(conn, engine, make_alert(clock, status="resolved", starts_at=T0 - timedelta(minutes=5), ends_at=T0))
+    clock.advance(60)
+    ingest(conn, engine, make_alert(clock, starts_at=T0 + timedelta(seconds=30)))
+    engine.drain()
+    assert len(incidents(conn)) == 1
+    assert [r["outcome"] for r in rows(conn)] == ["suppressed", "attached"]
+
+
+def test_resolved_of_another_member_does_not_suppress_this_firing(engine, conn, clock):
+    """同一指纹、不同成员（pod）：p1 的 resolved 不能让 p2 的 firing 被当成过时。"""
+    starts = clock.now() - timedelta(minutes=5)
+    ingest(conn, engine, make_alert(clock, pod="p1", status="resolved", starts_at=starts))
+    ingest(conn, engine, make_alert(clock, pod="p2", starts_at=starts))
+    engine.drain()
+    assert len(incidents(conn)) == 1
+
+
+def test_resolved_without_ends_at_uses_its_starts_at(engine, conn, clock):
+    starts = clock.now() - timedelta(minutes=5)
+    stale = make_alert(clock, status="resolved", starts_at=starts)
+    ingest(conn, engine, replace(stale, ends_at=None))
+    ingest(conn, engine, make_alert(clock, starts_at=starts))
+    engine.drain()
+    assert rows(conn)[1]["suppress_reason"] == e.ALREADY_RESOLVED
+
+
+# ---------- 崩溃恢复 ----------
+
+def run_scenario(conn, engine, clock):
+    ingest(conn, engine, *[make_alert(clock, pod=f"p{i}") for i in range(5)])
+    ingest(conn, engine, make_alert(clock, alertname="Other"))
+    ingest(conn, engine, make_alert(clock, status="resolved", alertname="Orphan"))
+
+
+def snapshot(conn):
+    return ([tuple(r) for r in rows(conn)], [tuple(i) for i in incidents(conn)])
+
+
+def test_crash_after_submit_before_drain_recovers_to_the_same_result(tmp_path, clock):
+    # 没崩溃的一次
+    normal = connect(str(tmp_path / "normal.db"))
+    engine = CorrelationEngine(normal, rulebooks(), clock)
+    run_scenario(normal, engine, clock)
+    engine.drain()
+    expected = snapshot(normal)
+
+    # 崩溃：落库并 submit 之后、drain 之前丢掉引擎（内存队列丢失），用同一个库重启
+    path = str(tmp_path / "crash.db")
+    crashed = connect(path)
+    run_scenario(crashed, CorrelationEngine(crashed, rulebooks(), clock), clock)
+    crashed.close()
+
+    restarted = connect(path)
+    engine = CorrelationEngine(restarted, rulebooks(), clock)
+    assert engine.recover() == 3
+    engine.drain()
+    assert snapshot(restarted) == expected
+    assert assert_conserved(restarted)["pending"] == 0
+    normal.close()
+    restarted.close()
+
+
+def test_failure_mid_fingerprint_writes_nothing_and_recovery_redoes_it(engine, conn, clock, db, monkeypatch):
+    ingest(conn, engine, make_alert(clock, pod="p1"), make_alert(clock, pod="p2"))
+    real_attach = AlertRepository.attach
+    calls = {"n": 0}
+
+    def flaky_attach(self, alert_id, incident_id):
+        calls["n"] += 1
+        if calls["n"] == 2:  # 第一条已归入、事件已开，第二条时出错
+            raise sqlite3.OperationalError("disk I/O error")
+        return real_attach(self, alert_id, incident_id)
+
+    monkeypatch.setattr(AlertRepository, "attach", flaky_attach)
+    with pytest.raises(sqlite3.OperationalError):
+        engine.drain()
+
+    # 整个指纹一个事务：事件没开，告警全部仍是待定
+    other = sqlite3.connect(db)
+    assert other.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 0
+    assert other.execute("SELECT COUNT(*) FROM alerts WHERE outcome IS NULL").fetchone()[0] == 2
+    other.close()
+    assert engine.queue_depth == 0  # 出错的指纹已出队，不会卡在队首
+
+    monkeypatch.setattr(AlertRepository, "attach", real_attach)
+    assert engine.recover() == 1
+    engine.drain()
+    assert len(incidents(conn)) == 1
+    assert [r["outcome"] for r in rows(conn)] == ["attached", "attached"]
+
+
+def test_recover_with_nothing_pending(engine):
+    assert engine.recover() == 0
+    assert engine.queue_depth == 0
+
+
+# ---------- 守恒 ----------
+
+def test_conservation_holds_midway_and_after_everything_is_drained(engine, conn, clock):
+    run_scenario(conn, engine, clock)
+    ingest(conn, engine, make_alert(clock, pod="p0"))  # 重复投递
+    c = assert_conserved(conn)
+    assert (c["received"], c["duplicate"], c["pending"]) == (8, 1, 7)
+
+    engine.drain(max_fingerprints=1)
+    assert_conserved(conn)
+
+    engine.drain()
+    c = assert_conserved(conn)
+    assert (c["attached"], c["suppressed"], c["pending"]) == (6, 1, 0)
+
+
+# ---------- "同一条告警"限定同一来源 ----------
+
+def test_resolved_from_another_source_does_not_close_this_firing(engine, conn, clock):
+    """一个来源的 firing 由它自己的 resolved 结束：别的来源的 resolved 不算"同一次故障"。"""
+    starts = clock.now() - timedelta(minutes=5)
+    other = replace(make_alert(clock, status="resolved", starts_at=starts), source="prom-west")
+    ingest(conn, engine, other, make_alert(clock, starts_at=starts))
+    engine.drain()
+    assert [r["outcome"] for r in rows(conn)] == ["suppressed", "attached"]
+
+
+def test_storm_drain_queries_use_the_idempotency_index(conn):
+    """风暴时每条告警都要查"同一条告警"，必须走索引，否则单指纹风暴的处理会变成平方级。"""
+    for sql in (
+        "SELECT 1 FROM alerts WHERE source = 'a' AND label_hash = 'h' AND status = 'resolved'"
+        " AND COALESCE(ends_at, starts_at) >= 't' AND id < 9",
+        "SELECT incident_id FROM alerts WHERE source = 'a' AND label_hash = 'h' AND status = 'firing'"
+        " AND outcome = 'attached' AND starts_at <= 't' ORDER BY id DESC LIMIT 1",
+    ):
+        plan = " ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))
+        assert "USING INDEX sqlite_autoindex_alerts_1 (source=? AND label_hash=?" in plan

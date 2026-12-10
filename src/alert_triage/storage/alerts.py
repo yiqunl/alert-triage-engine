@@ -20,12 +20,14 @@ CONSERVATION_PARTS = ("rejected", "duplicate", "suppressed", "attached", "pendin
 class StoredAlert:
     """库里的一条告警：告警本身 + 投递统计 + 指纹 + 关联结果。"""
 
+    id: int
     alert: Alert  # alert.received_at 为第一次收到的时间
     delivery_count: int
     last_received_at: datetime
     fingerprint: FingerprintResult
     outcome: str | None  # None = 待定
     incident_id: int | None
+    suppress_reason: str | None
 
 
 class AlertRepository:
@@ -153,6 +155,87 @@ class AlertRepository:
             **by_outcome,
         }
 
+    def suppressed_by_reason(self) -> dict[str, int]:
+        """被抑制的告警按原因计数（根目录第 5 条：抑制数始终可见）。"""
+        rows = self._conn.execute(
+            "SELECT suppress_reason, COUNT(*) AS n FROM alerts WHERE outcome = 'suppressed'"
+            " GROUP BY suppress_reason ORDER BY suppress_reason"
+        )
+        return {row["suppress_reason"]: row["n"] for row in rows}
+
+    # ---------- correlate 用：待定告警与关联结果 ----------
+
+    def pending_fingerprints(self) -> list[str]:
+        """有待定告警的指纹，按最早一条待定告警的先后排序。崩溃恢复时用来重建队列。"""
+        rows = self._conn.execute(
+            "SELECT fingerprint FROM alerts WHERE outcome IS NULL"
+            " GROUP BY fingerprint ORDER BY MIN(id)"
+        )
+        return [row["fingerprint"] for row in rows]
+
+    def pending(self, fingerprint: str) -> list[StoredAlert]:
+        """某个指纹下的待定告警，按收到的先后排序。"""
+        rows = self._conn.execute(
+            "SELECT * FROM alerts WHERE fingerprint = ? AND outcome IS NULL ORDER BY id",
+            (fingerprint,),
+        )
+        return [_to_stored(row) for row in rows]
+
+    def attach(self, alert_id: int, incident_id: int) -> None:
+        with transaction(self._conn):
+            self._conn.execute(
+                "UPDATE alerts SET outcome = 'attached', incident_id = ? WHERE id = ?",
+                (incident_id, alert_id),
+            )
+
+    def suppress(self, alert_id: int, reason: str) -> None:
+        with transaction(self._conn):
+            self._conn.execute(
+                "UPDATE alerts SET outcome = 'suppressed', suppress_reason = ? WHERE id = ?",
+                (reason, alert_id),
+            )
+
+    def occurrence_resolved(self, firing: StoredAlert) -> bool:
+        """这条 firing 收到之前，同一次故障的 resolved 是否已经先到了。
+
+        "同一次故障"：同一来源、同一个 label_hash，且 firing 的开始不晚于 resolved 的结束。
+        resolved 没有 endsAt 时用它的 startsAt（与 Alert.event_time 一致）。
+        "先到"按收到的先后（id）判断：同一批里排在后面的 resolved 是正常顺序，不算。
+        限定同一来源：一个来源的 firing 由它自己的 resolved 结束；查询也因此能用上幂等键的
+        唯一索引 (source, label_hash, ...)，风暴时不会退化成扫描整个指纹。
+        """
+        row = self._conn.execute(
+            """
+            SELECT 1 FROM alerts
+             WHERE source = ? AND label_hash = ? AND status = 'resolved'
+               AND COALESCE(ends_at, starts_at) >= ? AND id < ?
+             LIMIT 1
+            """,
+            (
+                firing.alert.source,
+                firing.alert.label_hash,
+                to_db_time(firing.alert.starts_at),
+                firing.id,
+            ),
+        ).fetchone()
+        return row is not None
+
+    def incident_of_occurrence(self, resolved: StoredAlert) -> int | None:
+        """一条 resolved 对应的 firing 所在的事件：同一来源、同一个 label_hash、开始不晚于
+        resolved 的结束、已归入事件的 firing 中最近收到的一条。没有则返回 None。
+        （同一来源的理由见 occurrence_resolved。）"""
+        row = self._conn.execute(
+            """
+            SELECT incident_id FROM alerts
+             WHERE source = ? AND label_hash = ? AND status = 'firing'
+               AND outcome = 'attached' AND starts_at <= ?
+             ORDER BY id DESC
+             LIMIT 1
+            """,
+            (resolved.alert.source, resolved.alert.label_hash, to_db_time(resolved.alert.event_time)),
+        ).fetchone()
+        return row["incident_id"] if row else None
+
     def get(
         self, source: str, label_hash: str, starts_at: datetime, status: str
     ) -> StoredAlert | None:
@@ -192,6 +275,7 @@ def _to_stored(row: sqlite3.Row) -> StoredAlert:
         source_ref=row["source_ref"],
     )
     return StoredAlert(
+        id=row["id"],
         alert=alert,
         delivery_count=row["delivery_count"],
         last_received_at=datetime.fromisoformat(row["last_received_at"]),
@@ -202,4 +286,5 @@ def _to_stored(row: sqlite3.Row) -> StoredAlert:
         ),
         outcome=row["outcome"],
         incident_id=row["incident_id"],
+        suppress_reason=row["suppress_reason"],
     )
