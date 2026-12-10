@@ -116,3 +116,10 @@ def test_changing_reopen_window_without_bumping_version_is_rejected(tmp_path):
     assert set(history.known("correlate")) == {("default", 1)}
     assert history.known("fingerprint") == {}  # 两类规则各记各的，同名 id 互不影响
     conn.close()
+
+
+def test_unset_settings_are_not_part_of_the_content():
+    """以后新增参数时，没用到它的已有规则内容不变，不会被误判成"改了内容没升版本"。"""
+    team, _ = parse(global_rule(), service_rule())  # 按 priority 从高到低；服务规则没写任何参数
+    assert "reopen_window_minutes" not in rule_content(team)
+    assert "null" not in rule_content(team).replace('"alertname": null', "")

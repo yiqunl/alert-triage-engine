@@ -83,8 +83,16 @@ def parse_rules(data: Any) -> tuple[CorrelateRule, ...]:
 
 
 def rule_content(rule: CorrelateRule) -> str:
-    """规则内容（除 id、version 外的全部字段）的规范化 JSON，用于版本号保护。"""
-    content = {f.name: getattr(rule, f.name) for f in fields(rule) if f.name not in ("id", "version", "scope")}
+    """规则内容（除 id、version 外的全部字段）的规范化 JSON，用于版本号保护。
+
+    没写的参数（None）不放进内容：以后新增参数时，没用到它的已有规则内容不变，
+    不会被误判成"改了内容却没升版本"。
+    """
+    content = {
+        f.name: getattr(rule, f.name)
+        for f in fields(rule)
+        if f.name not in ("id", "version", "scope") and getattr(rule, f.name) is not None
+    }
     content["scope"] = {"service": rule.scope.service, "alertname": rule.scope.alertname}
     return json.dumps(content, sort_keys=True, ensure_ascii=False)
 
