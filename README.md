@@ -153,7 +153,9 @@ A person-closed incident is not reopened automatically, because someone has alre
 confirmed it and may have written up its root cause; a recurrence deserves its own
 incident.
 
-Severity only goes up. Incidents and their timelines are stored in the same SQLite
+Incident severity is P1–P4 (P1 is the most severe). An alert's `severity` label may be
+P1–P4 or critical/high/warning/info; anything else, or a missing label, is treated as P3
+and the original value is noted in the timeline. Severity only goes up. Incidents and their timelines are stored in the same SQLite
 database as the alerts.
 
 ## Scenarios

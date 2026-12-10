@@ -138,6 +138,17 @@
   AI 补充一个推论：被锁事件关闭后复发，不自动重开，而是新建事件并互相注明"复发自 / 复发为"，
   因为人已经确认关闭（可能写了 RCA）。写入 `src/alert_triage/incidents/CLAUDE.md`。
 
+### 13. 事件严重度统一用 P1–P4，不认识的值按 P3（2026-12-10）
+
+- **背景**：Alertmanager 的 `severity` 标签可以是任意值。AI 提议事件用
+  info/warning/high/critical 四级，并额外定义 `page -> critical`、`error -> high` 等别名。
+- **建议**：Colin 把事件严重度统一成 P1–P4（值班最常用的说法），只认 P1–P4 和
+  Prometheus 常见的 critical/high/warning/info 四个词，不再额外定义别名；
+  缺失或不认识的值一律按 P3。
+- **结果**：`incidents/model.py` 的 `SEVERITY_ORDER` 改为 P4 -> P1，新增
+  `normalize_severity()`；别名表从 AI 提议的更长列表缩到四项。不认识的值按 P3
+  而不是 P4，理由是根目录第 5 条：宁可多提醒，不把真故障降成最低级。
+
 ---
 
 ## AI 的错误
