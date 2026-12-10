@@ -10,7 +10,7 @@
 # 默认规则：所有参数的默认值。
 [[rules]]
 id = "default"
-version = 2
+version = 3
 priority = 0
 scope = { global = true }
 # 事件 resolved 之后，同一指纹在这个时间内再次 firing：重开原事件（被人工关闭的事件则新建并关联）；
@@ -19,6 +19,14 @@ reopen_window_minutes = 30
 # 8c 恢复确认：事件的告警全部恢复后，静默满这么久才关闭；期间再次 firing 只记一次 flap。
 # 已被 ack 的事件静默期满后不关闭，只提醒人工确认关闭（每次恢复提醒一次）。
 quiet_minutes = 5
+# 8b 聚合阈值：单发不重要、多发才重要的告警先待定，同时 firing 的不同成员（不同来源或 label_hash）
+# 达到 min_members 才开事件。0 = 不启用（默认：第一条 firing 就开事件，8a）。
+# 单个成员持续 firing 满 hold_minutes 也开事件（按告警本身级别，走工单不 page）。
+# 恢复了、最终没开事件的告警记为抑制（aggregated_recovered），计数可见。
+min_members = 0
+hold_minutes = 30
+# 按同时 firing 的成员数升级严重度，只升不降：[[成员数, 级别], ...]
+escalate = []
 
 # 服务规则示例（取消注释即可使用）：checkout-api 的事件 2 小时内复发都算同一个事件。
 #
@@ -28,3 +36,15 @@ quiet_minutes = 5
 # priority = 10
 # scope = { service = "checkout-api" }
 # reopen_window_minutes = 120
+
+# 聚合示例（取消注释即可使用）：单节点 CPU > 70% 不重要，10 个节点同时出现才开事件，
+# 30 个节点升到 P1；单个节点持续 1 小时也开一个工单级别的事件。
+#
+# [[rules]]
+# id = "node-cpu-aggregate"
+# version = 1
+# priority = 20
+# scope = { service = "node", alertname = "HighCPU" }
+# min_members = 10
+# hold_minutes = 60
+# escalate = [[10, "P2"], [30, "P1"]]

@@ -27,8 +27,9 @@ CREATE TABLE IF NOT EXISTS alerts (
     fingerprint              TEXT    NOT NULL,
     fingerprint_rule_id      TEXT    NOT NULL,
     fingerprint_rule_version INTEGER NOT NULL,
-    -- 关联结果（第 16 条）：空 = 待定（还在队列或聚合窗口里）；由 correlate 写入
-    outcome            TEXT    CHECK (outcome IN ('attached', 'suppressed')),
+    -- 关联结果（第 16 条）：由 correlate 写入
+    -- 空 = 还没处理（在队列里）；held = 8b 聚合中待定；两者都算守恒等式里的"待定"
+    outcome            TEXT    CHECK (outcome IN ('attached', 'suppressed', 'held')),
     incident_id        INTEGER REFERENCES incidents(id),  -- 一条告警最多属于一个事件
     suppress_reason    TEXT,  -- 被抑制的原因，抑制数按原因始终可见（根目录第 5 条）
     CHECK (outcome IS NOT 'attached' OR incident_id IS NOT NULL),
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 -- 一个联合索引服务两类查询（每多一个索引，每次写入都要多更新一份，风暴时直接拖慢落库）：
 -- - correlate 按指纹查告警、查某指纹下待定的告警：直接定位；
--- - 崩溃恢复找出所有待定（outcome 为空）的告警：扫这个索引，不回表，只在启动时做一次。
+-- - 崩溃恢复找出所有待定（outcome 为空或 held）的告警：扫这个索引，不回表，只在启动时做一次。
 CREATE INDEX IF NOT EXISTS alerts_by_fingerprint ON alerts (fingerprint, outcome);
 -- 8c 判断"事件里的告警是否全部恢复"：按事件找每个成员（来源 + label_hash）最近的一条。
 -- 也服务于以后的"事件详情 / RCA 列出这个事件的告警"。

@@ -155,11 +155,21 @@ fingerprint the engine decides, in one transaction, where each pending alert goe
   opens a new incident immediately. A more severe alert raises the incident's severity.
 - A resolved alert joins the incident of the firing alert it ends.
 - Alerts that should not open anything are *suppressed*, never dropped, and the reason is
-  stored: `resolved_without_incident` (a resolved with no matching firing) or
-  `already_resolved` (a firing that arrives after its own resolved, e.g. after a retry).
+  stored: `resolved_without_incident` (a resolved with no matching firing),
+  `already_resolved` (a firing that arrives after its own resolved, e.g. after a retry) or
+  `aggregated_recovered` (see below).
+
+**Aggregation, for alerts that only matter in numbers.** A rule in `rules/correlate.toml`
+can set `min_members` for, say, a single node's CPU alert. Those alerts wait (they are
+*held*) until enough different members (a member is one source plus one exact label set)
+are firing at the same time, then one incident opens for all of them. `escalate` raises the
+severity as more members fire, for example `[[10, "P2"], [30, "P1"]]`. A single member that
+keeps firing for `hold_minutes` still opens an incident at its own severity, so nothing waits
+forever. A member that recovers before any incident opens is suppressed as
+`aggregated_recovered`. Aggregation is off by default (`min_members = 0`).
 
 Every received alert is always in exactly one bucket: rejected, duplicate, suppressed,
-attached to an incident, or still pending. The engine's queue lives in memory, but it can be
+attached to an incident, or still pending (queued, or held for aggregation). The engine's queue lives in memory, but it can be
 rebuilt from the pending alerts in the database after a crash.
 
 ## Incident lifecycle

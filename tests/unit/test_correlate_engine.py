@@ -1,4 +1,4 @@
-"""关联引擎（增量 2c）：合并队列、drain、8a 一级关联、resolved 的归属、乱序、崩溃恢复、守恒。
+"""关联引擎：合并队列、drain、8a 一级关联、8b 聚合、resolved 的归属、乱序、8c 静默期、崩溃恢复、守恒。
 
 告警走真实的落库和指纹计算（默认规则文件），时钟用 FakeClock 显式推进，不 sleep。
 """
@@ -121,7 +121,7 @@ def test_storm_on_one_fingerprint_is_one_queue_entry_and_one_incident(engine, co
     assert {r["outcome"] for r in rows(conn)} == {"attached"}
     # 批量归入只记一条时间线
     assert timeline(conn, 1) == [
-        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 2], "correlate_rule": ["default", 2]}),
+        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 2], "correlate_rule": ["default", 3]}),
         (m.ALERTS_ATTACHED, {"count": 1000, "members": 1000}),
     ]
     assert assert_conserved(conn)["pending"] == 0
@@ -242,7 +242,7 @@ def test_firing_after_reopen_window_opens_a_new_incident(engine, conn, clock):
 def test_reopen_window_comes_from_correlate_rules(conn, clock):
     rules = parse_correlate_rules({"rules": [
         {"id": "default", "version": 1, "priority": 0, "scope": {"global": True}, "reopen_window_minutes": 30,
-         "quiet_minutes": 5},
+         "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": []},
         {"id": "checkout", "version": 3, "priority": 10, "scope": {"service": "checkout-api"},
          "reopen_window_minutes": 120},
     ]})
@@ -608,7 +608,7 @@ def test_late_resolved_for_a_closed_incident_changes_nothing(engine, conn, clock
 def test_quiet_period_comes_from_correlate_rules(conn, clock):
     rules = parse_correlate_rules({"rules": [
         {"id": "default", "version": 2, "priority": 0, "scope": {"global": True},
-         "reopen_window_minutes": 30, "quiet_minutes": 5},
+         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": []},
         {"id": "checkout-slow-close", "version": 1, "priority": 10,
          "scope": {"service": "checkout-api"}, "quiet_minutes": 15},
     ]})
@@ -657,3 +657,195 @@ def test_conservation_holds_through_recovery_and_close(engine, conn, clock):
     engine.tick()
     c = assert_conserved(conn)
     assert (c["attached"], c["pending"]) == (4, 0)
+
+
+# ---------- 8b：聚合阈值 ----------
+
+NODE_CPU = {"service": "node", "alertname": "HighCPU"}
+
+
+@pytest.fixture
+def agg(conn, clock):
+    """单节点 CPU 告警：10 个成员同时 firing 才开事件，30 个升到 P1；单个成员持续 60 分钟也开。"""
+    rules = parse_correlate_rules({"rules": [
+        {"id": "default", "version": 3, "priority": 0, "scope": {"global": True},
+         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": []},
+        {"id": "node-cpu", "version": 1, "priority": 20, "scope": {"service": "node", "alertname": "HighCPU"},
+         "min_members": 10, "hold_minutes": 60, "escalate": [[10, "P2"], [30, "P1"]]},
+    ]})
+    return CorrelationEngine(conn, rulebooks(rules), clock)
+
+
+def cpu(clock, node, status="firing", severity="P3", starts_at=T0, **kw):
+    return make_alert(clock, pod=node, status=status, severity=severity, starts_at=starts_at, **NODE_CPU, **kw)
+
+
+def cpu_fire(conn, engine, clock, *nodes, **kw):
+    ingest(conn, engine, *(cpu(clock, n, **kw) for n in nodes))
+    engine.drain()
+
+
+def reasons(conn):
+    return [r["suppress_reason"] for r in rows(conn) if r["outcome"] == "suppressed"]
+
+
+def test_nine_members_wait_and_the_tenth_opens_an_escalated_incident(agg, conn, clock):
+    cpu_fire(conn, agg, clock, *[f"n{i}" for i in range(9)])
+    assert incidents(conn) == []
+    assert assert_conserved(conn)["pending"] == 9  # 待定，没有消失
+
+    cpu_fire(conn, agg, clock, "n9")
+    [(incident_id, status, severity, _)] = incidents(conn)
+    assert (status, severity) == ("open", "P2")  # 告警本身 P3，阶梯升到 P2
+    opened = timeline(conn, incident_id)[0][1]
+    assert opened["aggregation"] == {"trigger": "threshold", "members": 10}
+    assert opened["correlate_rule"] == ["node-cpu", 1]
+    c = assert_conserved(conn)
+    assert (c["attached"], c["pending"]) == (10, 0)
+
+
+def test_the_same_member_firing_again_counts_once(agg, conn, clock):
+    cpu_fire(conn, agg, clock, *[f"n{i}" for i in range(9)])
+    clock.advance(60)
+    cpu_fire(conn, agg, clock, "n0", starts_at=clock.now())  # 同一节点的新一条 firing
+    assert incidents(conn) == []
+
+
+def test_member_identity_includes_source_for_aggregation(agg, conn, clock):
+    cpu_fire(conn, agg, clock, *[f"n{i}" for i in range(9)])
+    ingest(conn, agg, replace(cpu(clock, "n0"), source="prom-west"))
+    agg.drain()
+    assert len(incidents(conn)) == 1  # 另一个来源的同一节点是第 10 个成员
+
+
+def test_more_members_after_opening_escalate_along_the_ladder(agg, conn, clock):
+    cpu_fire(conn, agg, clock, *[f"n{i}" for i in range(10)])
+    cpu_fire(conn, agg, clock, *[f"n{i}" for i in range(10, 29)])
+    assert incidents(conn)[0]["severity"] == "P2"
+    cpu_fire(conn, agg, clock, "n29")
+    assert incidents(conn)[0]["severity"] == "P1"
+    assert timeline(conn, 1)[-1] == (m.ESCALATED, {"from": "P2", "to": "P1", "reason": "30 members firing"})
+
+
+def test_alert_severity_wins_when_higher_than_the_ladder(agg, conn, clock):
+    cpu_fire(conn, agg, clock, *[f"n{i}" for i in range(9)])
+    cpu_fire(conn, agg, clock, "n9", severity="P1")
+    assert incidents(conn)[0]["severity"] == "P1"
+
+
+def test_single_member_held_for_hold_minutes_opens_a_ticket_level_incident(agg, conn, clock):
+    cpu_fire(conn, agg, clock, "n0")
+    clock.advance(60 * 60 - 1)
+    agg.tick()
+    assert incidents(conn) == []
+
+    clock.advance(1)  # 恰好满 60 分钟
+    agg.tick()
+    [(incident_id, _, severity, _)] = incidents(conn)
+    assert severity == "P3"  # 按告警本身级别，不走阶梯
+    assert timeline(conn, incident_id)[0][1]["aggregation"] == {"trigger": "hold", "members": 1}
+    assert assert_conserved(conn)["pending"] == 0
+
+
+def test_hold_counts_from_the_latest_firing_after_a_recovery(agg, conn, clock):
+    cpu_fire(conn, agg, clock, "n0")
+    clock.advance(50 * 60)
+    # 同一批里先恢复、再开始新的一次 firing：hold 从新的一次算起
+    ingest(conn, agg, cpu(clock, "n0", status="resolved", ends_at=clock.now() - timedelta(minutes=1)),
+           cpu(clock, "n0", starts_at=clock.now()))
+    agg.drain()
+    # 已恢复的上一次（firing + resolved）立即抑制，只留下这一次在聚合里待定
+    assert reasons(conn) == [e.AGGREGATED_RECOVERED, e.AGGREGATED_RECOVERED]
+    assert [r["outcome"] for r in rows(conn)][-1] == "held"
+    clock.advance(30 * 60)
+    agg.tick()
+    assert incidents(conn) == []
+    clock.advance(30 * 60)
+    agg.tick()
+    assert len(incidents(conn)) == 1
+
+
+def test_recovered_member_is_suppressed_and_counted(agg, conn, clock):
+    cpu_fire(conn, agg, clock, "n0", "n1")
+    clock.advance(5 * 60)
+    ingest(conn, agg, cpu(clock, "n0", status="resolved"))
+    agg.drain()
+    assert reasons(conn) == [e.AGGREGATED_RECOVERED, e.AGGREGATED_RECOVERED]  # n0 的 firing 和 resolved
+    assert AlertRepository(conn).suppressed_by_reason() == {e.AGGREGATED_RECOVERED: 2}
+    c = assert_conserved(conn)
+    assert (c["suppressed"], c["pending"]) == (2, 1)  # n1 仍待定
+
+
+def test_resolved_without_any_firing_is_still_resolved_without_incident(agg, conn, clock):
+    cpu_fire(conn, agg, clock, "n0", status="resolved")
+    assert reasons(conn) == [e.RESOLVED_WITHOUT_INCIDENT]
+
+
+def test_stale_firing_is_suppressed_before_aggregation(agg, conn, clock):
+    ingest(conn, agg, cpu(clock, "n0", status="resolved"))
+    ingest(conn, agg, cpu(clock, "n0"))  # 同一次故障，resolved 先到
+    agg.drain()
+    assert sorted(reasons(conn)) == sorted([e.RESOLVED_WITHOUT_INCIDENT, e.ALREADY_RESOLVED])
+    assert assert_conserved(conn)["pending"] == 0
+
+
+def test_aggregation_also_gates_reopening(agg, conn, clock):
+    """事件关闭后在重开窗口内：单个成员 firing 不重开，再次达到阈值才重开原事件。"""
+    nodes = [f"n{i}" for i in range(10)]
+    cpu_fire(conn, agg, clock, *nodes)
+    clock.advance(60)
+    cpu_fire(conn, agg, clock, *nodes, status="resolved")
+    clock.advance(5 * 60)
+    agg.tick()
+    assert incidents(conn)[0]["status"] == "resolved"
+
+    clock.advance(60)
+    cpu_fire(conn, agg, clock, "n0", starts_at=clock.now())
+    assert incidents(conn)[0]["status"] == "resolved"  # 单个成员：待定，不重开
+    cpu_fire(conn, agg, clock, *nodes[1:], starts_at=clock.now())
+    assert [(r["id"], r["status"]) for r in incidents(conn)] == [(1, "open")]
+    assert m.REOPENED in [kind for kind, _ in timeline(conn, 1)]
+
+
+def test_tick_leaves_queued_fingerprints_to_drain(agg, conn, clock):
+    cpu_fire(conn, agg, clock, *[f"n{i}" for i in range(9)])
+    ingest(conn, agg, cpu(clock, "n9"))  # 已入队、还没 drain
+    agg.tick()
+    assert incidents(conn) == []
+    agg.drain()
+    assert len(incidents(conn)) == 1
+
+
+def test_hold_expired_during_downtime_opens_after_restart(tmp_path, clock):
+    path = str(tmp_path / "restart.db")
+    conn = connect(path)
+    rules = parse_correlate_rules({"rules": [
+        {"id": "default", "version": 3, "priority": 0, "scope": {"global": True},
+         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 3, "hold_minutes": 60, "escalate": []},
+    ]})
+    first = CorrelationEngine(conn, rulebooks(rules), clock)
+    cpu_fire(conn, first, clock, "n0")
+    conn.close()  # 停机
+
+    clock.advance(2 * 60 * 60)
+    conn = connect(path)
+    engine = CorrelationEngine(conn, rulebooks(rules), clock)
+    engine.recover()
+    engine.drain()
+    engine.tick()
+    assert len(incidents(conn)) == 1
+    assert assert_conserved(conn)["pending"] == 0
+    conn.close()
+
+
+def test_pending_is_zero_once_the_clock_passes_hold(agg, conn, clock):
+    """守恒：场景结束、时钟推进过所有窗口后，待定必须为 0（根目录第 16 条）。"""
+    cpu_fire(conn, agg, clock, "n0", "n1", "n2")
+    clock.advance(10 * 60)
+    ingest(conn, agg, cpu(clock, "n1", status="resolved"))
+    agg.drain()
+    assert assert_conserved(conn)["pending"] == 2
+    clock.advance(60 * 60)
+    agg.tick()
+    c = assert_conserved(conn)
+    assert (c["pending"], c["suppressed"], c["attached"]) == (0, 2, 2)

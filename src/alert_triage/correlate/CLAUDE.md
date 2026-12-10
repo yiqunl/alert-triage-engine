@@ -9,13 +9,14 @@
   同一指纹已在队列里时只加计数，不重复排队。队列长度上限 = 不同指纹的个数，风暴时也有界。
 - 后台任务定期调用 `engine.drain()`（处理队列）和 `engine.tick()`（推进计时：阻尼、静默期）。
   测试里用 FakeClock 显式调用这两个方法，不 sleep，结果确定。
-- 每条告警的关联结果写回 alerts 表（`outcome`：attached / suppressed / 空 = 待定）。
+- 每条告警的关联结果写回 alerts 表（`outcome`：attached / suppressed / held = 聚合中待定 /
+  空 = 还没处理）。held 和空都算守恒等式里的"待定"（根目录第 16 条的"聚合中 / 队列中"）。
   指纹在 ingest 落库时一起存下，重启后不用按（可能已改过的）规则重算。
 - **内存里只放能从数据库重建的东西**：
-  - 重启时把 `outcome` 为空的告警按指纹重新入队。
+  - 重启时把待定（`outcome` 为空或 held）的告警按指纹重新入队。
   - "更新事件"和"写 `outcome`"在同一个事务里，崩溃后要么重做、要么已完成，不会处理两次。
-  - 8b 窗口、8c 静默期、8d flapping 计数都从库里的时间戳推算，不用内存计时器；
-    停机期间过期的窗口，重启后由 `tick()` 补处理。
+  - 8b hold、8c 静默期、8d flapping 计数都从库里的时间戳推算，不用内存计时器；
+    停机期间到期的，重启后由 `tick()` 补处理。
 - 实现：`engine.py` 的 `CorrelationEngine`——`submit()`、`drain(max_fingerprints)`、
   `recover()`、`queue_depth`。**一个指纹一个事务**（storage 的可嵌套 `transaction()`）。
   指纹先出队再处理：出错时事务回滚、告警仍待定，不会卡在队首反复失败，由 `recover()` 重做。
@@ -42,11 +43,23 @@
 - **开事件时的严重度**：用 incidents 的 `normalize_severity()` 把告警的 severity 标签转成
   P1–P4；不认识或缺失按 P3，并在 "opened" 时间线里记下原值。
 - **8a 默认**：没有聚合规则的告警，第一条 firing 就开事件。
-- **8b 聚合阈值**（只对规则指定的告警）：告警先"待定"；同一指纹在 `window_minutes`
-  内不同 `label_hash` 的个数达到 `min_members` 才开事件，按 `escalate` 升级严重度；
-  单个成员持续 firing 超过 `hold_minutes` 也开事件（告警本身级别，走工单）。
-  窗口内就恢复、最终没开事件的告警记为"抑制"，计数可见。
+- **8b 聚合阈值**（只对规则指定的告警，`min_members > 0`）：告警先待定（`outcome = held`）；
+  同一指纹**同时 firing 的不同成员**（同一来源 + 同一 `label_hash`，与 8c 相同）达到
+  `min_members` 才开事件，严重度取"告警本身"和 `escalate` 阶梯中较高的；
+  单个成员持续 firing 满 `hold_minutes` 也开事件（告警本身级别，时间线记 `trigger = hold`，
+  走工单不 page）。恢复了、最终没开事件的告警记为"抑制"（`aggregated_recovered`），计数可见。
   这就是抑制保险（根目录第 5 条）：`min_members` 是上限，`hold_minutes` 是过期时间。
+  **没有计数窗口**（Colin 的决定）：告警是状态，窗口只会把仍在故障中的成员排除掉。
+  实现：
+  - 8b 只决定**什么时候开（或重开）事件**：已有活跃事件就直接归入；否则待定，达到条件后
+    走和 8a 一样的匹配（重开 / 新开 / 复发）。开事件之后成员继续增加，按阶梯升级（只升不降）。
+  - 每条告警只分类一次（乱序检查、匹配事件），之后标为 `held`；评估只读 held 告警分组计数。
+    成员恢复后又 firing，之前已恢复的那几次立即抑制，每个成员通常只留一条待定，
+    评估代价与成员数成正比（`scripts/bench_aggregation.py`）。
+  - 发送方只发新的 firing、从不发 resolved 时，旧的几次没有恢复信号只能保留，代价随之增长；
+    正常的 Prometheus / Alertmanager 不会这样发，记为已知局限。
+  - `tick()` 重新评估还有 held 告警、且不在队列里的指纹（hold 是否到期）。
+    这个指纹集合在内存里，`recover()` 会把 held 的指纹也重新入队，drain 后集合即恢复。
 - **8c 恢复确认**：事件里所有告警 resolved 后，静默满 X 分钟才把事件置为 resolved；
   静默期内再次 firing，事件保持 open，时间线记 flap，不重复通知。
   被锁（已 ack）的事件静默满 X 后**不自动关闭**，改调 `await_manual_resolve`：
@@ -62,8 +75,8 @@
 - **8d Flapping**：同一 `label_hash` N 分钟内 firing M 次 -> 事件标记 flapping，
   之后的反复只记时间线；持续抖动超过过期时间再提醒一次。
 - 8c、8d 只抑制通知；告警本身归入事件。
-- 默认值：聚合规则默认不启用（规则文件里只放示例）；X = 5 分钟；N = 30 分钟、M = 3 次；
-  重开窗口 30 分钟。
+- 默认值：聚合默认不启用（全局规则 `min_members = 0`，规则文件里只放示例）；
+  `hold_minutes` = 30；X = 5 分钟；N = 30 分钟、M = 3 次；重开窗口 30 分钟。
 - "活跃"只看状态：firing 且之后没有收到 resolved。发送方失联时事件保持 open
   （宁可多开，不静默吞掉，根目录第 5 条）。
 - 参数放在 `rules/correlate.toml`（`correlate/rules.py`），格式与指纹规则相同
@@ -89,8 +102,9 @@
 
 - 空队列 drain；单条告警；同一指纹风暴 1000 条 -> 队列里只有 1 项、只开 1 个事件
 - 单条告警立即开事件（8a）；严重度规范化：critical -> P1，未知值 -> P3 且时间线有原值
-- 聚合：9 个节点不开、第 10 个开并升级；窗口边界（恰好在边界上 / 刚过边界）；
-  同一节点重复不算多个成员；单节点超过 `hold_minutes` 开低级别事件；窗口内恢复 -> 抑制
+- 聚合：9 个节点不开、第 10 个开并升级；`hold_minutes` 边界（差 1 秒 / 恰好满）；
+  同一节点重复不算多个成员；单节点满 `hold_minutes` 开低级别事件；恢复 -> 抑制；
+  聚合也管重开；停机期间 hold 到期，重启后补处理
 - 静默期内再次 firing 不重新通知；同一告警 N 分钟内第 M 次 firing -> flapping
 - `startsAt` 很久以前的告警照常关联（活跃看处理时间）；乱序到达
 - resolved 先于 firing 到达（同批 / 跨批）；同一批里 firing 在前、resolved 在后是正常顺序；
@@ -98,6 +112,6 @@
 - 被锁事件不被自动改状态；被锁事件静默满 X 只提醒一次、不关闭
 - match_fingerprint 四种结果各走对应分支；被锁事件关闭后复发 -> 新事件且互相注明
 - 崩溃恢复：submit 后、drain 前丢掉引擎，用同一个库新建引擎 -> 结果与没崩溃时完全相同；
-  停机期间聚合窗口过期 -> 重启后 tick() 正确补处理
+  停机期间 hold 到期 -> 重启后正确补处理
 - 守恒：任意时刻 received = rejected + duplicate + suppressed + attached + pending；
   时钟推进过所有窗口后 pending = 0

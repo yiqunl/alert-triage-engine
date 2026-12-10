@@ -25,7 +25,7 @@ class StoredAlert:
     delivery_count: int
     last_received_at: datetime
     fingerprint: FingerprintResult
-    outcome: str | None  # None = 待定
+    outcome: str | None  # None = 还没处理；held = 8b 聚合中待定
     incident_id: int | None
     suppress_reason: str | None
 
@@ -140,12 +140,14 @@ class AlertRepository:
 
         received = rejected + duplicate + suppressed + attached + pending。
         前三项来自接入计数（被拒绝和重复投递不会成为 alerts 里的新行），
-        后三项按 alerts 表的 outcome 统计，pending 即 outcome 为空。
+        后三项按 alerts 表的 outcome 统计。pending 是两类之和（根目录第 16 条）：
+        还没处理的（outcome 为空，在队列里）和 8b 聚合中待定的（held）。
         """
         counters = self.counters()
         by_outcome = dict.fromkeys(("attached", "suppressed", "pending"), 0)
         for row in self._conn.execute(
-            "SELECT COALESCE(outcome, 'pending') AS outcome, COUNT(*) AS n FROM alerts GROUP BY 1"
+            "SELECT CASE WHEN outcome IS NULL OR outcome = 'held' THEN 'pending' ELSE outcome END AS outcome,"
+            " COUNT(*) AS n FROM alerts GROUP BY 1"
         ):
             by_outcome[row["outcome"]] = row["n"]
         return {
@@ -166,20 +168,31 @@ class AlertRepository:
     # ---------- correlate 用：待定告警与关联结果 ----------
 
     def pending_fingerprints(self) -> list[str]:
-        """有待定告警的指纹，按最早一条待定告警的先后排序。崩溃恢复时用来重建队列。"""
+        """有待定告警（还没处理或聚合中）的指纹，按最早一条的先后排序。崩溃恢复时用来重建队列。"""
         rows = self._conn.execute(
-            "SELECT fingerprint FROM alerts WHERE outcome IS NULL"
+            "SELECT fingerprint FROM alerts WHERE outcome IS NULL OR outcome = 'held'"
             " GROUP BY fingerprint ORDER BY MIN(id)"
         )
         return [row["fingerprint"] for row in rows]
 
     def pending(self, fingerprint: str) -> list[StoredAlert]:
-        """某个指纹下的待定告警，按收到的先后排序。"""
+        """某个指纹下还没处理的告警，按收到的先后排序。"""
+        return self._by_outcome(fingerprint, "outcome IS NULL")
+
+    def held(self, fingerprint: str) -> list[StoredAlert]:
+        """某个指纹下在 8b 聚合中待定的告警，按收到的先后排序。"""
+        return self._by_outcome(fingerprint, "outcome = 'held'")
+
+    def _by_outcome(self, fingerprint: str, condition: str) -> list[StoredAlert]:
         rows = self._conn.execute(
-            "SELECT * FROM alerts WHERE fingerprint = ? AND outcome IS NULL ORDER BY id",
-            (fingerprint,),
+            f"SELECT * FROM alerts WHERE fingerprint = ? AND {condition} ORDER BY id", (fingerprint,)
         )
         return [_to_stored(row) for row in rows]
+
+    def hold(self, alert_id: int) -> None:
+        """8b：告警留在聚合里待定。只分类这一次，之后的评估直接读 held，不再逐条重新判断。"""
+        with transaction(self._conn):
+            self._conn.execute("UPDATE alerts SET outcome = 'held' WHERE id = ?", (alert_id,))
 
     def attach(self, alert_id: int, incident_id: int) -> None:
         with transaction(self._conn):

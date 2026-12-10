@@ -11,15 +11,15 @@
 - tick() 推进计时（8c 静默期）。完全按库里的时间戳判断，没有内存计时器：
   停机期间到期的事件，重启后第一次 tick() 就补处理。
 
-已实现：8a（第一条 firing 立即开事件）、resolved 的归属、8c 恢复确认。
-8b 聚合、8d flapping、二级关联在后面的增量。
+已实现：8a（第一条 firing 立即开事件）、8b 聚合阈值、resolved 的归属、8c 恢复确认。
+8d flapping、二级关联在后面的增量。
 """
 
 from collections import defaultdict
 from datetime import datetime
 
 from alert_triage.clock import Clock
-from alert_triage.correlate.rules import settings_for
+from alert_triage.correlate.rules import CorrelateSettings, settings_for
 from alert_triage.incidents import model as m
 from alert_triage.incidents.service import IncidentService
 from alert_triage.rulebase import RuleBook
@@ -30,6 +30,9 @@ from alert_triage.storage.sqlite import transaction
 # 被抑制的原因（alerts.suppress_reason）
 RESOLVED_WITHOUT_INCIDENT = "resolved_without_incident"  # resolved 找不到对应的 firing 所在的事件
 ALREADY_RESOLVED = "already_resolved"  # firing 到达时，同一次故障的 resolved 已经先到了
+AGGREGATED_RECOVERED = "aggregated_recovered"  # 8b 聚合中待定的成员恢复了，最终没开事件
+
+HELD = object()  # 8b：告警留在聚合里待定（outcome = held）
 
 MISSING = "<missing>"  # 告警没有 severity 标签时，时间线里记的"原值"
 
@@ -44,6 +47,9 @@ class CorrelationEngine:
         # 指纹 -> 合并进来的提交次数。dict 保持插入顺序，即先进先出。
         # 计数只用于观察（风暴时合并了多少次），处理时以库里的待定告警为准。
         self._queue: dict[str, int] = {}
+        # 8b：还有告警在聚合里待定的指纹，tick() 重新评估它们（hold 是否到期）。
+        # 能从库里重建：recover() 把所有待定告警的指纹重新入队，drain 之后这个集合就恢复了。
+        self._held: set[str] = set()
 
     # ---------- 队列 ----------
 
@@ -81,21 +87,115 @@ class CorrelationEngine:
 
     def _process(self, fingerprint: str, now: datetime) -> None:
         with transaction(self._conn):
+            pending = self._alerts.pending(fingerprint)
+            held = self._alerts.held(fingerprint)  # 之前已经在聚合里待定的，不再逐条重新判断
+            if not pending and not held:
+                self._held.discard(fingerprint)
+                return
+            # 指纹总包含 service 和 alertname，同一指纹的告警选中的关联规则相同
+            settings = settings_for((pending or held)[0].alert.labels, self._rulebooks["correlate"].rules)
             attached: dict[int, list[StoredAlert]] = defaultdict(list)
-            for stored in self._alerts.pending(fingerprint):
+            for stored in pending:
                 if stored.alert.status == "firing":
-                    incident_id = self._firing(stored, now)
+                    result = self._firing(stored, settings, now)
                 else:
-                    incident_id = self._resolved(stored)
-                if incident_id is not None:
-                    attached[incident_id].append(stored)
+                    result = self._resolved(stored, settings)
+                if result is HELD:
+                    self._alerts.hold(stored.id)
+                    held.append(stored)
+                elif result is not None:
+                    attached[result].append(stored)
+
+            still_held = bool(held) and self._aggregate(sorted(held, key=lambda s: s.id), settings, now, attached)
+            if still_held:
+                self._held.add(fingerprint)
+            else:
+                self._held.discard(fingerprint)
 
             for incident_id, alerts in attached.items():
                 incident = self._incidents.get(incident_id)
                 # 批量归入只记一条时间线（背压，根目录第 9 条）
-                members = len({s.alert.label_hash for s in alerts})
+                members = len({(s.alert.source, s.alert.label_hash) for s in alerts})
                 self._incidents.attach_alerts(incident, count=len(alerts), members=members, now=now)
+                if settings.aggregation and any(s.alert.status == "firing" for s in alerts):
+                    incident = self._escalate_by_members(incident, settings, now)
                 self._update_recovery(incident, alerts, now)
+
+    # ---------- 8b 聚合阈值 ----------
+
+    def _aggregate(
+        self, held: list[StoredAlert], settings: CorrelateSettings, now: datetime,
+        attached: dict[int, list[StoredAlert]],
+    ) -> bool:
+        """8b：这个指纹在聚合里待定的告警，决定开事件、继续待定，还是抑制。返回是否还有告警待定。
+
+        成员 = 同一来源 + 同一 label_hash，按它最近收到的待定告警判断是否仍在 firing（与 8c 相同）。
+        - 成员只有 resolved、没有 firing：和不聚合时一样，抑制为 resolved_without_incident。
+        - 成员已恢复：它的待定告警全部抑制为 aggregated_recovered（没开事件，计数可见）。
+        - 成员恢复后又 firing：之前已恢复的那几次同样抑制，只留下这一次。这样每个成员通常只有
+          一条待定告警，每次评估的代价和成员数成正比，不随抖动次数累积。
+        - 仍在 firing 的成员数达到 min_members：开事件（threshold），严重度取告警本身和阶梯中较高的。
+        - 没达到，但有成员持续 firing 满 hold_minutes：按告警本身级别开事件（hold，走工单）。
+        - 都没有：继续待定，等下一批告警或 tick()。
+        开事件时只归入仍在 firing 的成员的告警。
+        """
+        members: dict[tuple[str, str], list[StoredAlert]] = defaultdict(list)
+        for stored in held:
+            members[(stored.alert.source, stored.alert.label_hash)].append(stored)
+
+        firing: dict[tuple[str, str], list[StoredAlert]] = {}
+        for key, alerts in members.items():
+            if all(s.alert.status == "resolved" for s in alerts):
+                recovered, reason = alerts, RESOLVED_WITHOUT_INCIDENT
+            else:
+                # 最后一条 resolved 之前的都已恢复；之后的（如果有）是这个成员当前这一次 firing
+                last_resolved = max((i for i, s in enumerate(alerts) if s.alert.status == "resolved"), default=-1)
+                recovered, reason = alerts[:last_resolved + 1], AGGREGATED_RECOVERED
+                if alerts[last_resolved + 1:]:
+                    firing[key] = alerts[last_resolved + 1:]
+            for stored in recovered:
+                self._alerts.suppress(stored.id, reason)
+        if not firing:
+            return False
+
+        aggregation = settings.aggregation
+        if len(firing) >= aggregation.min_members:
+            trigger = "threshold"
+        elif any(now - alerts[0].alert.received_at >= aggregation.hold for alerts in firing.values()):
+            # 成员这一次持续 firing 从第一条的收到时间算起（活跃看处理时间，根目录第 10 条）
+            trigger = "hold"
+        else:
+            return True
+
+        # 用最严重的那条告警开事件（标签、原始 severity 记进时间线）；阶梯更高时取阶梯的级别
+        def alert_severity(stored: StoredAlert) -> str:
+            return m.normalize_severity(stored.alert.labels.get("severity"))[0]
+
+        representative = max((alerts[-1] for alerts in firing.values()),
+                             key=lambda s: m.SEVERITY_ORDER.index(alert_severity(s)))
+        severity = alert_severity(representative)
+        ladder = aggregation.severity_for(len(firing)) if trigger == "threshold" else None
+        if ladder and m.SEVERITY_ORDER.index(ladder) > m.SEVERITY_ORDER.index(severity):
+            severity = ladder
+        incident = self._open_or_reopen(
+            representative, settings, severity, now,
+            aggregation={"trigger": trigger, "members": len(firing)},
+        )
+        for alerts in firing.values():
+            for stored in alerts:
+                self._alerts.attach(stored.id, incident.id)
+                attached[incident.id].append(stored)
+        return False
+
+    def _escalate_by_members(self, incident: m.Incident, settings: CorrelateSettings, now: datetime) -> m.Incident:
+        """8b：归入新的 firing 后，按事件里同时 firing 的成员数走阶梯升级（只升不降）。"""
+        if incident.status == "resolved":
+            return incident
+        members = self._alerts.active_members(incident.id)
+        severity = settings.aggregation.severity_for(members)
+        if severity is None:
+            return incident
+        return self._incidents.escalate(incident, severity, reason=f"{members} members firing", now=now)
 
     def _update_recovery(self, incident: m.Incident, alerts: list[StoredAlert], now: datetime) -> None:
         """8c：这次归入的告警是否改变了"事件的告警是否全部恢复"。
@@ -117,11 +217,16 @@ class CorrelationEngine:
     # ---------- 推进计时 ----------
 
     def tick(self) -> None:
-        """8c：告警全部恢复、静默期已满的事件——没被锁就自动关闭；被锁（已 ack）就提醒人工确认关闭。
-
-        静默期按事件的服务和告警名从关联规则里取（quiet_minutes）。每个事件一个事务。
+        """推进计时：
+        - 8b：重新评估还有告警在聚合里待定、且不在队列里的指纹（hold 是否到期）。
+          在队列里的由 drain() 处理，这里不重复。每个指纹一个事务。
+        - 8c：告警全部恢复、静默期已满的事件——没被锁就自动关闭；被锁（已 ack）就提醒人工确认关闭。
+          静默期按事件的服务和告警名从关联规则里取（quiet_minutes）。每个事件一个事务。
         """
         now = self._clock.now()
+        for fingerprint in sorted(self._held - self._queue.keys()):
+            self._process(fingerprint, now)
+
         rules = self._rulebooks["correlate"].rules
         for incident in self._incidents.recovered_unresolved():
             labels = {"service": incident.service, "alertname": incident.alertname}
@@ -134,49 +239,75 @@ class CorrelationEngine:
                 else:
                     self._incidents.auto_resolve(incident, now=now)
 
-    def _firing(self, stored: StoredAlert, now: datetime) -> int | None:
-        alert = stored.alert
+    def _firing(self, stored: StoredAlert, settings: CorrelateSettings, now: datetime) -> object:
+        """返回归入的事件 id；被抑制返回 None；留在聚合里待定返回 HELD。"""
         # 乱序：同一次故障的 resolved 已经先到了，这条 firing 已经过时，不开事件（Colin 的决定）
         if self._alerts.occurrence_resolved(stored):
             self._alerts.suppress(stored.id, ALREADY_RESOLVED)
             return None
+        # 8b 只决定什么时候开（或重开）事件：已有活跃事件就直接归入
+        if settings.aggregation and not self._has_active_incident(stored, settings, now):
+            return HELD
+        severity, _ = m.normalize_severity(stored.alert.labels.get("severity"))
+        incident = self._open_or_reopen(stored, settings, severity, now)
+        self._alerts.attach(stored.id, incident.id)
+        return incident.id
 
-        settings = settings_for(alert.labels, self._rulebooks["correlate"].rules)
-        raw = alert.labels.get("severity")
-        severity, recognized = m.normalize_severity(raw)
+    def _has_active_incident(self, stored: StoredAlert, settings: CorrelateSettings, now: datetime) -> bool:
         match = self._incidents.match_fingerprint(
             stored.fingerprint.fingerprint, now=now, reopen_window=settings.reopen_window
         )
+        return match.kind == m.ACTIVE
 
+    def _open_or_reopen(
+        self, stored: StoredAlert, settings: CorrelateSettings, severity: str, now: datetime,
+        aggregation: dict | None = None,
+    ) -> m.Incident:
+        """按 match_fingerprint 的结果归入、重开或新开事件，返回事件。
+
+        severity 是这批告警要求的严重度：归入或重开时，更严重就升级事件（只升不降）。
+        """
+        alert = stored.alert
+        match = self._incidents.match_fingerprint(
+            stored.fingerprint.fingerprint, now=now, reopen_window=settings.reopen_window
+        )
         if match.kind in (m.ACTIVE, m.REOPEN):
             incident = match.incident
             if match.kind == m.REOPEN:
                 incident = self._incidents.reopen(incident, now=now)
-            # 同一类问题里出现更严重的告警：事件升级（同级或更低时不做任何事）
-            self._incidents.escalate(
-                incident, severity, reason=f"alert severity {severity}", now=now
-            )
-        else:  # NEW，或 RECURRENCE（被人工关闭的事件复发：新开事件并互相注明）
-            incident = self._incidents.open(
-                fingerprint=stored.fingerprint.fingerprint,
-                service=alert.labels["service"],
-                alertname=alert.labels["alertname"],
-                severity=severity,
-                fingerprint_rule=(stored.fingerprint.rule_id, stored.fingerprint.rule_version),
-                correlate_rule=(settings.rule_id, settings.rule_version),
-                recurrence_of=match.incident.id if match.kind == m.RECURRENCE else None,
-                raw_severity=None if recognized else (raw if raw is not None else MISSING),
-                now=now,
-            )
+            reason = f"alert severity {severity}"
+            if aggregation:
+                reason = f"aggregation {aggregation['trigger']}: {aggregation['members']} members firing"
+            return self._incidents.escalate(incident, severity, reason=reason, now=now)
 
-        self._alerts.attach(stored.id, incident.id)
-        return incident.id
+        # NEW，或 RECURRENCE（被人工关闭的事件复发：新开事件并互相注明）
+        raw = alert.labels.get("severity")
+        _, recognized = m.normalize_severity(raw)
+        return self._incidents.open(
+            fingerprint=stored.fingerprint.fingerprint,
+            service=alert.labels["service"],
+            alertname=alert.labels["alertname"],
+            severity=severity,
+            fingerprint_rule=(stored.fingerprint.rule_id, stored.fingerprint.rule_version),
+            correlate_rule=(settings.rule_id, settings.rule_version),
+            recurrence_of=match.incident.id if match.kind == m.RECURRENCE else None,
+            raw_severity=None if recognized else (raw if raw is not None else MISSING),
+            aggregation=aggregation,
+            now=now,
+        )
 
-    def _resolved(self, stored: StoredAlert) -> int | None:
-        """resolved 跟着它对应的 firing 走：归入那条 firing 所在的事件（即使事件已关闭）。"""
+    def _resolved(self, stored: StoredAlert, settings: CorrelateSettings) -> object:
+        """resolved 跟着它对应的 firing 走：归入那条 firing 所在的事件（即使事件已关闭）。
+
+        找不到：聚合中的指纹留在聚合里待定（它的 firing 可能也在待定），由 _aggregate 决定；
+        否则抑制。
+        """
         incident_id = self._alerts.incident_of_occurrence(stored)
-        if incident_id is None:
-            self._alerts.suppress(stored.id, RESOLVED_WITHOUT_INCIDENT)
-            return None
-        self._alerts.attach(stored.id, incident_id)
-        return incident_id
+        if incident_id is not None:
+            self._alerts.attach(stored.id, incident_id)
+            return incident_id
+        if settings.aggregation:
+            return HELD
+        self._alerts.suppress(stored.id, RESOLVED_WITHOUT_INCIDENT)
+        return None
+

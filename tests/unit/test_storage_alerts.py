@@ -299,3 +299,24 @@ def test_recovery_query_uses_the_partial_incident_index(conn):
     plan = " ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))
     assert "USING INDEX alerts_by_incident (incident_id=?)" in plan
     assert "COVERING INDEX alerts_by_incident (incident_id=? AND source=? AND label_hash=?)" in plan
+
+
+def test_held_alerts_count_as_pending_and_are_listed_apart(repo):
+    """8b 聚合中待定（held）和还没处理（outcome 为空）都算守恒里的"待定"，但分开读取。"""
+    a = make_alert()
+    b = make_alert(label_hash=label_hash({**LABELS, "pod": "p2"}))
+    repo.save(a, FP)
+    repo.save(b, FP)
+    repo.hold(1)  # 第一条留在聚合里
+
+    assert [s.id for s in repo.held(FP.fingerprint)] == [1]
+    assert [s.id for s in repo.pending(FP.fingerprint)] == [2]
+    assert repo.pending_fingerprints() == [FP.fingerprint]  # 崩溃恢复要把 held 的指纹也重新入队
+    assert repo.conservation()["pending"] == 2
+
+
+def test_only_held_alerts_still_make_a_fingerprint_pending(repo):
+    repo.save(make_alert(), FP)
+    repo.hold(1)
+    assert repo.pending(FP.fingerprint) == []
+    assert repo.pending_fingerprints() == [FP.fingerprint]

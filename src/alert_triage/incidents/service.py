@@ -35,8 +35,13 @@ class IncidentService:
         correlate_rule: tuple[str, int] | None = None,
         recurrence_of: int | None = None,
         raw_severity: str | None = None,
+        aggregation: dict | None = None,
     ) -> Incident:
-        """开事件。raw_severity：告警的 severity 标签无法识别时传入原值，记进时间线。"""
+        """开事件。raw_severity：告警的 severity 标签无法识别时传入原值，记进时间线。
+
+        aggregation：8b 聚合开的事件传入开事件的原因（threshold / hold）和成员数，记进时间线；
+        hold 开的事件之后由 notify 只发工单、不 page。
+        """
         _check_severity(severity)
         incident = Incident(
             fingerprint=fingerprint,
@@ -56,6 +61,8 @@ class IncidentService:
             detail["correlate_rule"] = list(correlate_rule)
         if raw_severity is not None:
             detail["raw_severity"] = raw_severity
+        if aggregation is not None:
+            detail["aggregation"] = aggregation
         original_entry = None
         if recurrence_of:
             # 复发：新事件注明"复发自"，原事件同时追加"复发为"（同一事务）

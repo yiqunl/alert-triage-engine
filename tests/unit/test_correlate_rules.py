@@ -24,7 +24,8 @@ CHECKOUT = {"service": "checkout-api", "alertname": "HighLatency"}
 
 def global_rule(**overrides):
     rule = {"id": "default", "version": 1, "priority": 0, "scope": {"global": True},
-            "reopen_window_minutes": 30, "quiet_minutes": 5}
+            "reopen_window_minutes": 30, "quiet_minutes": 5,
+            "min_members": 0, "hold_minutes": 30, "escalate": []}
     rule.update(overrides)
     return rule
 
@@ -43,25 +44,29 @@ def parse(*rules):
 
 def test_default_rules_file_is_valid():
     rules = load_rules(DEFAULT_RULES)
-    assert settings_for(CHECKOUT, rules) == CorrelateSettings("default", 2, timedelta(minutes=30), timedelta(minutes=5))
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings("default", 3, timedelta(minutes=30), timedelta(minutes=5), None
+)
 
 
 # ---------- 选规则与回退 ----------
 
 def test_service_rule_overrides_the_global_value():
     rules = parse(global_rule(), service_rule(reopen_window_minutes=120))
-    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=120), timedelta(minutes=5))
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=120), timedelta(minutes=5), None
+)
 
 
 def test_other_services_use_the_global_rule():
     rules = parse(global_rule(), service_rule(reopen_window_minutes=120))
     other = {"service": "payment-db", "alertname": "HighLatency"}
-    assert settings_for(other, rules) == CorrelateSettings("default", 1, timedelta(minutes=30), timedelta(minutes=5))
+    assert settings_for(other, rules) == CorrelateSettings("default", 1, timedelta(minutes=30), timedelta(minutes=5), None
+)
 
 
 def test_unset_field_falls_back_to_the_global_rule_but_rule_id_is_the_service_rule():
     rules = parse(global_rule(), service_rule())  # 服务规则什么参数都没写
-    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=30), timedelta(minutes=5))
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=30), timedelta(minutes=5), None
+)
 
 
 def test_fallback_skips_intermediate_service_rules():
@@ -114,7 +119,7 @@ def test_changing_reopen_window_without_bumping_version_is_rejected(tmp_path):
     with pytest.raises(RuleError, match="bump the version"):
         book.reload(history, T0)
     assert settings_for(CHECKOUT, book.rules).reopen_window == timedelta(minutes=30)
-    assert set(history.known("correlate")) == {("default", 2)}
+    assert set(history.known("correlate")) == {("default", 3)}
     assert history.known("fingerprint") == {}  # 两类规则各记各的，同名 id 互不影响
     conn.close()
 
@@ -124,7 +129,7 @@ def test_changing_reopen_window_without_bumping_version_is_rejected(tmp_path):
 def test_service_rule_can_override_quiet_minutes_only():
     rules = parse(global_rule(), service_rule(quiet_minutes=15))
     assert settings_for(CHECKOUT, rules) == CorrelateSettings(
-        "checkout", 1, timedelta(minutes=30), timedelta(minutes=15)
+        "checkout", 1, timedelta(minutes=30), timedelta(minutes=15), None
     )
 
 
@@ -153,3 +158,54 @@ def test_adding_quiet_minutes_did_not_change_existing_rule_content():
     team, _ = parse(global_rule(), service_rule(reopen_window_minutes=120))  # 按 priority 从高到低
     assert "quiet_minutes" not in rule_content(team)
     assert '"reopen_window_minutes": 120' in rule_content(team)
+
+
+# ---------- 8b 聚合参数 ----------
+
+def test_aggregation_is_off_by_default():
+    assert settings_for(CHECKOUT, parse(global_rule())).aggregation is None
+
+
+def test_service_rule_turns_on_aggregation_and_falls_back_for_the_rest():
+    rules = parse(global_rule(), service_rule(min_members=10, escalate=[[10, "P2"], [30, "P1"]]))
+    aggregation = settings_for(CHECKOUT, rules).aggregation
+    assert aggregation.min_members == 10
+    assert aggregation.hold == timedelta(minutes=30)  # 取自全局规则
+    assert aggregation.escalate == ((10, "P2"), (30, "P1"))
+
+
+@pytest.mark.parametrize(("members", "expected"), [(9, None), (10, "P2"), (29, "P2"), (30, "P1"), (500, "P1")])
+def test_escalate_ladder(members, expected):
+    rules = parse(global_rule(), service_rule(min_members=10, escalate=[[10, "P2"], [30, "P1"]]))
+    assert settings_for(CHECKOUT, rules).aggregation.severity_for(members) == expected
+
+
+@pytest.mark.parametrize(("overrides", "message"), [
+    ({"min_members": 1}, "min_members"),
+    ({"min_members": -1}, "min_members"),
+    ({"min_members": 10, "escalate": [10, "P2"]}, "escalate"),
+    ({"min_members": 10, "escalate": [[10, "p2"]]}, "escalate"),
+    ({"min_members": 10, "escalate": [[10, "P2", 1]]}, "escalate"),
+    ({"min_members": 10, "escalate": [[True, "P2"]]}, "escalate"),
+    ({"min_members": 10, "escalate": "P1"}, "escalate"),
+    ({"min_members": 10, "escalate": [[30, "P1"], [10, "P2"]]}, "go up"),
+    ({"min_members": 10, "escalate": [[10, "P1"], [30, "P2"]]}, "go up"),
+    ({"min_members": 10, "escalate": [[5, "P2"]]}, ">= 'min_members'"),
+    ({"escalate": [[10, "P2"]]}, "needs aggregation"),  # 全局 min_members = 0
+    ({"hold_minutes": 0}, "hold_minutes"),
+])
+def test_invalid_aggregation_settings_are_rejected(overrides, message):
+    with pytest.raises(RuleError, match=message):
+        parse(global_rule(), service_rule(**overrides))
+
+
+def test_aggregation_example_in_toml_parses(tmp_path):
+    """TOML 的阶梯是混合类型数组（[成员数, 级别]），用真实文件验证能解析。"""
+    path = tmp_path / "correlate.toml"
+    text = DEFAULT_RULES.read_text(encoding="utf-8")
+    example = text[text.index("# [[rules]]\n# id = \"node-cpu-aggregate\""):]
+    path.write_text(text + "\n" + example.replace("# ", "").replace("#\n", "\n"), encoding="utf-8")
+    rules = load_rules(path)
+    node_cpu = settings_for({"service": "node", "alertname": "HighCPU"}, rules)
+    assert node_cpu.rule_id == "node-cpu-aggregate"
+    assert node_cpu.aggregation.escalate == ((10, "P2"), (30, "P1"))
