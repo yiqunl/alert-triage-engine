@@ -15,7 +15,8 @@
 - 计算 `label_hash`，按幂等键 `(source, label_hash, startsAt, status)` 判重
   （根目录第 2 条）。发送方给的 ID / fingerprint 只作为元数据保留，不参与判重。
 - 打质量标记，标记后照常接收（根目录第 10、12 条）：
-  时间戳在未来超过容忍值 -> `clock_suspect`；早于"现在 - 迟到上限" -> `late`。
+  事件时间（firing 取 `startsAt`，resolved 取 `endsAt`）在未来超过 1 分钟 ->
+  `clock_suspect`。不标"迟到"：告警是状态，`startsAt` 很久以前是正常的。
 - 先落库，再交给下游；落库失败时向调用方返回错误，不吞掉。
 - 维护计数器：received、accepted、duplicate、rejected（守恒不变量的入口部分）。
 
@@ -48,6 +49,7 @@
 - labels 顺序不同 -> 同一个 `label_hash`
 - 同一告警 firing 和 resolved -> 两条不同的记录
 - 乱序到达（后到的时间戳早几秒）不让时间倒退
-- 时间戳在未来 -> `clock_suspect`；超过迟到上限 -> `late`；都照常接收
+- 时间戳在未来 -> `clock_suspect`，照常接收；resolved 按 `endsAt` 判断
+- `startsAt` 在一小时以前的 firing / resolved 告警 -> 不打任何标记
 - 空批量
 - 守恒：received = accepted + duplicate + rejected
