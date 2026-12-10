@@ -130,3 +130,14 @@
 - **修正**：去掉 `late` 标记，只保留 `clock_suspect`（时间戳在未来）；区分"问题开始的时间"
   （`startsAt`，用于时间线和根因）与"我们知道的时间"（`received_at`，用于判断是否活跃）。
   重写根目录 CLAUDE.md 第 10 条。
+
+### 5. SQLite 连接在错误的线程里创建（2026-12-10）
+
+- **错误**：AI 在 `create_app()` 里直接打开 SQLite 连接。接口都是 `async def`，会在事件循环
+  线程里执行，但调用 `create_app()` 的线程不一定是事件循环线程。SQLite 连接不能跨线程使用。
+- **发现方式**：提交前跑集成测试，7 个接口测试全部返回 500；用测试客户端复现，异常是
+  "SQLite objects created in a thread can only be used in that same thread"。
+  用 uvicorn 直接启动时两者碰巧都在主线程，**真实运行可能不会暴露这个问题**，是测试抓到的。
+- **修正**：改为在 FastAPI 的 lifespan 钩子里打开连接、存到 `app.state`；lifespan 与接口
+  运行在同一个事件循环线程。修正后集成测试全部通过，并用真实 uvicorn 验证。
+- **教训**：同一份代码在测试和生产里的线程模型可能不同；资源要在使用它的线程里创建。
