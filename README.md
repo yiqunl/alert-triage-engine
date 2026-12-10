@@ -88,7 +88,7 @@ alert's content, never from IDs supplied by the sender. Per-source counters are 
 | 200 | Request processed; see per-alert outcomes |
 | 400 | Body is not valid JSON or not in the expected format |
 | 422 | `source` query parameter missing |
-| 500 | Storage failed; safe to retry, already-stored alerts come back as `duplicate` |
+| 500 | Storage failed; nothing from this request was stored (one transaction per request), safe to retry |
 
 ## Tuning how alerts are grouped
 

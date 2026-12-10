@@ -33,67 +33,82 @@ class AlertRepository:
         self._conn = conn
 
     def save(self, alert: Alert, fingerprint: FingerprintResult) -> SaveOutcome:
-        """保存一条告警及其关联指纹。幂等键已存在时判为重复投递，只更新投递统计。
+        """保存一条告警，等同于只有这一条的 save_batch。"""
+        return self.save_batch(alert.source, [(alert, fingerprint)])[0]
 
-        重复投递不改指纹：保留第一次收到时按当时规则算出的结果，即使规则中途重新加载过。
-        告警和计数在同一个事务里写入，两者不会出现不一致。
+    def save_batch(
+        self,
+        source: str,
+        alerts: list[tuple[Alert, FingerprintResult]],
+        rejected: int = 0,
+    ) -> list[SaveOutcome]:
+        """在一个事务里保存一个接入请求的全部告警，并记下被拒绝的条数（被拒绝的不入库，只计数）。
+
+        - 一个请求一个事务：批的大小由发送方决定，不攒批，平时 1 条就是 1 条一个事务。
+          每条单独提交时提交开销是大头，按请求提交在风暴时快约 3 倍（见 design-journal）。
+        - 要么全部落库、要么全部不落库：中途出错整个事务回滚（计数也不变），调用方返回 500，
+          发送方重试；幂等保证重试安全。
+        - 幂等键已存在时判为重复投递，只更新投递统计；同一请求里出现两次的告警，第二次也是重复。
+        - 重复投递不改指纹：保留第一次收到时按当时规则算出的结果。
         """
         with self._conn:
-            try:
-                self._conn.execute(
-                    """
-                    INSERT INTO alerts (
-                        source, label_hash, starts_at, status, ends_at,
-                        labels, annotations, quality_flags, source_ref,
-                        first_received_at, last_received_at, delivery_count,
-                        fingerprint, fingerprint_rule_id, fingerprint_rule_version
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-                    """,
-                    (
-                        alert.source,
-                        alert.label_hash,
-                        to_db_time(alert.starts_at),
-                        alert.status,
-                        to_db_time(alert.ends_at) if alert.ends_at else None,
-                        json.dumps(alert.labels, sort_keys=True),
-                        json.dumps(alert.annotations, sort_keys=True),
-                        json.dumps(list(alert.quality_flags)),
-                        alert.source_ref,
-                        to_db_time(alert.received_at),
-                        to_db_time(alert.received_at),
-                        fingerprint.fingerprint,
-                        fingerprint.rule_id,
-                        fingerprint.rule_version,
-                    ),
-                )
-                outcome: SaveOutcome = "accepted"
-            except sqlite3.IntegrityError:
-                # 撞上幂等键：重复投递。last_received_at 用 MAX，乱序到达也不会倒退。
-                self._conn.execute(
-                    """
-                    UPDATE alerts
-                       SET delivery_count   = delivery_count + 1,
-                           last_received_at = MAX(last_received_at, ?)
-                     WHERE source = ? AND label_hash = ? AND starts_at = ? AND status = ?
-                    """,
-                    (
-                        to_db_time(alert.received_at),
-                        alert.source,
-                        alert.label_hash,
-                        to_db_time(alert.starts_at),
-                        alert.status,
-                    ),
-                )
-                outcome = "duplicate"
-            self._bump(alert.source, "received")
-            self._bump(alert.source, outcome)
-        return outcome
+            outcomes = [self._save_one(alert, fp) for alert, fp in alerts]
+            accepted = outcomes.count("accepted")
+            self._bump(source, "received", len(alerts) + rejected)
+            self._bump(source, "accepted", accepted)
+            self._bump(source, "duplicate", len(alerts) - accepted)
+            self._bump(source, "rejected", rejected)
+        return outcomes
 
-    def record_rejection(self, source: str) -> None:
-        """记录一条被拒绝的告警。被拒绝的告警不入库，只计数。"""
-        with self._conn:
-            self._bump(source, "received")
-            self._bump(source, "rejected")
+    def _save_one(self, alert: Alert, fingerprint: FingerprintResult) -> SaveOutcome:
+        """写入一条告警，不提交（由 save_batch 的事务统一提交）。"""
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO alerts (
+                    source, label_hash, starts_at, status, ends_at,
+                    labels, annotations, quality_flags, source_ref,
+                    first_received_at, last_received_at, delivery_count,
+                    fingerprint, fingerprint_rule_id, fingerprint_rule_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                """,
+                (
+                    alert.source,
+                    alert.label_hash,
+                    to_db_time(alert.starts_at),
+                    alert.status,
+                    to_db_time(alert.ends_at) if alert.ends_at else None,
+                    json.dumps(alert.labels, sort_keys=True),
+                    json.dumps(alert.annotations, sort_keys=True),
+                    json.dumps(list(alert.quality_flags)),
+                    alert.source_ref,
+                    to_db_time(alert.received_at),
+                    to_db_time(alert.received_at),
+                    fingerprint.fingerprint,
+                    fingerprint.rule_id,
+                    fingerprint.rule_version,
+                ),
+            )
+            outcome: SaveOutcome = "accepted"
+        except sqlite3.IntegrityError:
+            # 撞上幂等键：重复投递。last_received_at 用 MAX，乱序到达也不会倒退。
+            self._conn.execute(
+                """
+                UPDATE alerts
+                   SET delivery_count   = delivery_count + 1,
+                       last_received_at = MAX(last_received_at, ?)
+                 WHERE source = ? AND label_hash = ? AND starts_at = ? AND status = ?
+                """,
+                (
+                    to_db_time(alert.received_at),
+                    alert.source,
+                    alert.label_hash,
+                    to_db_time(alert.starts_at),
+                    alert.status,
+                ),
+            )
+            outcome = "duplicate"
+        return outcome
 
     def counters(self, source: str | None = None) -> dict[str, int]:
         """接入计数。指定 source 时只统计该来源，否则汇总所有来源。"""
@@ -151,13 +166,15 @@ class AlertRepository:
         ).fetchone()
         return _to_stored(row) if row else None
 
-    def _bump(self, source: str, name: str) -> None:
+    def _bump(self, source: str, name: str, amount: int) -> None:
+        if amount == 0:
+            return
         self._conn.execute(
             """
-            INSERT INTO ingest_counters (source, name, value) VALUES (?, ?, 1)
-            ON CONFLICT (source, name) DO UPDATE SET value = value + 1
+            INSERT INTO ingest_counters (source, name, value) VALUES (?, ?, ?)
+            ON CONFLICT (source, name) DO UPDATE SET value = value + excluded.value
             """,
-            (source, name),
+            (source, name, amount),
         )
 
 

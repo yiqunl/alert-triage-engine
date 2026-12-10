@@ -1,11 +1,13 @@
-"""接入落库的基准测试：比较 SQLite synchronous=FULL 和 NORMAL 的写入速度。
+"""接入落库的基准测试：比较 SQLite synchronous=FULL / NORMAL，以及每个事务的告警数。
 
-只测存储层（repository.save，每条告警一个事务，含计数器），不经过 HTTP。
+只测存储层（repository.save_batch，含计数器），不经过 HTTP。--batch 模拟一个请求带几条告警
+（接入是一个请求一个事务）；默认 1，即每条告警单独一个请求。
 它回答的问题是"风暴时数据库写得过来吗"；端到端的风暴压测等场景生成器完成后再做。
 
 用法：
     python scripts/bench_ingest.py              # 默认 5000 条
     python scripts/bench_ingest.py --count 20000
+    python scripts/bench_ingest.py --count 20000 --batch 100
 
 数据库建在临时目录里，跑完自动删除。结果和磁盘、操作系统有关，只看量级。
 """
@@ -46,14 +48,14 @@ def storm(count: int) -> list[Alert]:
     return alerts
 
 
-def run(sync: str, alerts: list[Alert]) -> float:
+def run(sync: str, alerts: list[Alert], batch: int) -> float:
     with tempfile.TemporaryDirectory() as tmp:
         conn = connect(str(Path(tmp) / "bench.db"))
         conn.execute(f"PRAGMA synchronous={sync}")  # 覆盖 connect 里的默认值，便于对比
         repo = AlertRepository(conn)
         start = time.perf_counter()
-        for alert in alerts:
-            repo.save(alert, FP)
+        for i in range(0, len(alerts), batch):
+            repo.save_batch("bench", [(alert, FP) for alert in alerts[i:i + batch]])
         elapsed = time.perf_counter() - start
         conn.close()
     return elapsed
@@ -62,13 +64,14 @@ def run(sync: str, alerts: list[Alert]) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--count", type=int, default=5000)
+    parser.add_argument("--batch", type=int, default=1, help="alerts per request (transaction)")
     args = parser.parse_args()
 
     alerts = storm(args.count)
     for sync in ("FULL", "NORMAL"):
-        elapsed = run(sync, alerts)
+        elapsed = run(sync, alerts, args.batch)
         print(
-            f"synchronous={sync:<6}  {args.count} alerts, one transaction each: "
+            f"synchronous={sync:<6}  {args.count} alerts, {args.batch} per transaction: "
             f"{elapsed:.2f}s -> {args.count / elapsed:,.0f} alerts/s"
         )
 

@@ -4,7 +4,8 @@
 - 200：请求处理完成，单条告警的接收 / 重复 / 拒绝写在响应里；
   不能因为个别坏告警返回错误码，否则发送方会把好的告警一起重发。
 - 400：整个请求体无法识别，重试也没用。
-- 500：落库失败，让发送方重试。幂等保证重试安全：已写入的会被判为重复。
+- 500：落库失败，让发送方重试。整个请求一个事务，失败时一条都没写入；
+  幂等也保证重试安全。
 """
 
 import json
@@ -48,11 +49,19 @@ async def _ingest(request: Request, source: str, parse: Parser, clock: Clock) ->
     except (json.JSONDecodeError, InvalidBody) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
+    # 整个请求一个事务落库（见 AlertRepository.save_batch）：要么全部落库，要么返回 500 让发送方重试
+    alerts = [item for item in parsed if isinstance(item, Alert)]
+    outcomes = iter(repo.save_batch(
+        source,
+        [(alert, fingerprint(alert, rules)) for alert in alerts],
+        rejected=len(parsed) - len(alerts),
+    ))
+
+    # 按请求里的原顺序给出每条的结果；outcomes 与 alerts 一一对应、顺序相同
     results = []
     for index, item in enumerate(parsed):
         if isinstance(item, Rejection):
-            repo.record_rejection(source)
             results.append({"index": index, "outcome": "rejected", "reason": item.reason})
         else:
-            results.append({"index": index, "outcome": repo.save(item, fingerprint(item, rules))})
+            results.append({"index": index, "outcome": next(outcomes)})
     return {"results": results}

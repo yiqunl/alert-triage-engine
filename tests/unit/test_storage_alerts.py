@@ -118,7 +118,7 @@ def test_different_identity_is_a_new_alert(repo, change):
 # ---------- 计数 ----------
 
 def test_rejection_is_counted(repo):
-    repo.record_rejection("prom-prod-east")
+    repo.save_batch("prom-prod-east", [], rejected=1)
     c = repo.counters()
     assert c["rejected"] == 1
     assert c["received"] == 1
@@ -131,7 +131,7 @@ def test_counters_are_zero_when_empty(repo):
 def test_counters_are_split_by_source(repo):
     repo.save(make_alert(source="east"), FP)
     repo.save(make_alert(source="east"), FP)
-    repo.record_rejection("west")
+    repo.save_batch("west", [], rejected=1)
     assert repo.counters("east") == {"received": 2, "accepted": 1, "duplicate": 1, "rejected": 0}
     assert repo.counters("west") == {"received": 1, "accepted": 0, "duplicate": 0, "rejected": 1}
     assert repo.counters() == {"received": 3, "accepted": 1, "duplicate": 1, "rejected": 1}
@@ -139,7 +139,7 @@ def test_counters_are_split_by_source(repo):
 
 def test_counters_by_source_lists_every_source(repo):
     repo.save(make_alert(source="east"), FP)
-    repo.record_rejection("west")
+    repo.save_batch("west", [], rejected=1)
     assert repo.counters_by_source() == {
         "east": {"received": 1, "accepted": 1, "duplicate": 0, "rejected": 0},
         "west": {"received": 1, "accepted": 0, "duplicate": 0, "rejected": 1},
@@ -155,7 +155,7 @@ def test_mixed_traffic_keeps_counters_consistent(repo, conn):
     b = make_alert(label_hash=label_hash({**LABELS, "pod": "p2"}))
     for alert in (a, a, a, b, b):
         repo.save(alert, FP)
-    repo.record_rejection("prom-prod-east")
+    repo.save_batch("prom-prod-east", [], rejected=1)
     repo.save(make_alert(status="resolved", ends_at=T0 + timedelta(minutes=5)), FP)
     assert repo.counters() == {"received": 7, "accepted": 3, "duplicate": 3, "rejected": 1}
     assert_consistent(repo, conn)
@@ -230,7 +230,7 @@ def test_conservation_counts_every_category(repo, conn):
     c = make_alert(label_hash=label_hash({**LABELS, "pod": "p3"}))
     for alert in (a, a, b, c):
         repo.save(alert, FP)
-    repo.record_rejection("prom-prod-west")  # 另一个来源，也计入汇总
+    repo.save_batch("prom-prod-west", [], rejected=1)  # 另一个来源，也计入汇总
     # 模拟 correlate 的处理结果（真正的写入接口在增量 2）
     conn.execute("UPDATE alerts SET outcome = 'suppressed' WHERE label_hash = ?", (b.label_hash,))
     conn.execute(
@@ -253,3 +253,37 @@ def test_conservation_counts_every_category(repo, conn):
 def test_correlate_queries_use_the_fingerprint_index(conn, query):
     plan = " ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + query))
     assert "alerts_by_fingerprint" in plan
+
+
+# ---------- 一个请求一个事务 ----------
+
+def test_save_batch_returns_outcomes_in_order_and_counts_once(repo, conn):
+    a = make_alert()
+    b = make_alert(label_hash=label_hash({**LABELS, "pod": "p2"}))
+    outcomes = repo.save_batch("prom-prod-east", [(a, FP), (b, FP), (a, FP)], rejected=2)
+    assert outcomes == ["accepted", "accepted", "duplicate"]
+    assert repo.counters() == {"received": 5, "accepted": 2, "duplicate": 1, "rejected": 2}
+    assert_consistent(repo, conn)
+
+
+def test_empty_batch_changes_nothing(repo):
+    assert repo.save_batch("prom-prod-east", []) == []
+    assert repo.counters_by_source() == {}
+
+
+def test_failure_mid_batch_rolls_back_alerts_and_counters(repo, conn, monkeypatch):
+    import sqlite3
+    a = make_alert()
+    b = make_alert(label_hash=label_hash({**LABELS, "pod": "p2"}))
+    real = AlertRepository._save_one
+
+    def fail_on_b(self, alert, fp):
+        if alert.label_hash == b.label_hash:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(self, alert, fp)
+
+    monkeypatch.setattr(AlertRepository, "_save_one", fail_on_b)
+    with pytest.raises(sqlite3.OperationalError):
+        repo.save_batch("prom-prod-east", [(a, FP), (b, FP)])
+    assert stored(repo, a) is None
+    assert repo.conservation()["received"] == 0
