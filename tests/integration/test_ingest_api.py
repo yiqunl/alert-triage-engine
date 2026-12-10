@@ -190,7 +190,9 @@ def test_both_formats_are_counted_per_source(client, webhook, generic_item):
 # ---------- /health ----------
 
 def test_health_lists_counters_per_source(client, webhook):
-    assert client.get("/health").json() == {"status": "ok", "ingest": {}}
+    body = client.get("/health").json()
+    assert body["status"] == "ok"
+    assert body["ingest"] == {}
     client.post(URL, json=webhook)
     client.post("/alerts/alertmanager?source=prom-prod-west", json=webhook)
     body = client.get("/health").json()

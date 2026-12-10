@@ -87,6 +87,44 @@ alert's content, never from IDs supplied by the sender. Per-source counters are 
 | 422 | `source` query parameter missing |
 | 500 | Storage failed; safe to retry, already-stored alerts come back as `duplicate` |
 
+## Tuning how alerts are grouped
+
+Alerts are grouped into incidents by a **fingerprint**: a hash of selected labels.
+Which labels are selected is set in [`rules/fingerprint.toml`](rules/fingerprint.toml)
+(path from `ALERT_TRIAGE_RULES`). The default rule drops high-cardinality labels
+(`instance`, `pod`, `container`, `host`, `ip`, `request_id`, `trace_id`), so the same
+problem on many pods becomes one incident while each alert keeps its full labels.
+
+A team that finds its alerts too fragmented, or too coarse, asks for a rule:
+
+```toml
+[[rules]]
+id = "checkout-by-region"
+version = 1
+priority = 10
+scope = { service = "checkout-api" }   # or { service = "...", alertname = "..." }
+include_labels = ["region"]            # or exclude_labels = [...]
+```
+
+- The highest-priority rule whose scope matches wins; the single global rule has the
+  lowest priority and catches everything else.
+- `service` and `alertname` are always part of the fingerprint.
+- The fingerprint is not the dedup key. Dedup uses all labels, so alerts from
+  different pods are never dropped as duplicates.
+
+Apply an edited file without restarting:
+
+```bash
+curl -X POST http://localhost:8000/rules/fingerprint/reload
+```
+
+An invalid file is rejected with `422` and a message naming the rule; the previous
+rules stay active. The service also refuses to start with an invalid file. The active
+rules are listed in `GET /health`.
+
+> The reload endpoint has no authentication. It is meant for the demo; a production
+> deployment must put it behind auth.
+
 ## Scenarios
 
 _Coming soon: storm, flapping, slow burn, cascade._

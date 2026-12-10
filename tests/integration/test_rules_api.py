@@ -1,0 +1,88 @@
+"""指纹规则在应用里的集成测试：启动加载、/health 展示、手动重新加载。"""
+
+from datetime import datetime, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from alert_triage.app import create_app
+from alert_triage.clock import FakeClock
+from alert_triage.fingerprint.rules import RuleError
+
+NOW = datetime(2026, 12, 9, 10, 1, tzinfo=timezone.utc)
+RELOAD = "/rules/fingerprint/reload"
+
+GLOBAL_ONLY = """
+[[rules]]
+id = "default"
+version = 1
+priority = 0
+scope = { global = true }
+exclude_labels = ["pod"]
+"""
+
+WITH_TEAM_RULE = GLOBAL_ONLY + """
+[[rules]]
+id = "checkout-by-region"
+version = 1
+priority = 10
+scope = { service = "checkout-api" }
+include_labels = ["region"]
+"""
+
+
+@pytest.fixture
+def rules_file(tmp_path):
+    path = tmp_path / "fingerprint.toml"
+    path.write_text(GLOBAL_ONLY, encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def client(tmp_path, rules_file):
+    app = create_app(db_path=str(tmp_path / "a.db"), clock=FakeClock(NOW), rules_path=str(rules_file))
+    with TestClient(app, raise_server_exceptions=False) as c:
+        yield c
+
+
+def active_ids(client):
+    return [r["id"] for r in client.get("/health").json()["fingerprint_rules"]]
+
+
+def test_health_shows_active_rules(client):
+    assert client.get("/health").json()["fingerprint_rules"] == [
+        {"id": "default", "version": 1, "priority": 0}
+    ]
+
+
+def test_reload_applies_edited_file(client, rules_file):
+    rules_file.write_text(WITH_TEAM_RULE, encoding="utf-8")
+    response = client.post(RELOAD)
+    assert response.status_code == 200
+    assert [r["id"] for r in response.json()["active_rules"]] == ["checkout-by-region", "default"]
+    assert active_ids(client) == ["checkout-by-region", "default"]
+
+
+def test_failed_reload_is_422_and_keeps_old_rules(client, rules_file):
+    rules_file.write_text(WITH_TEAM_RULE.replace("priority = 10", "priority = 0"), encoding="utf-8")
+    response = client.post(RELOAD)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "checkout-by-region" in detail["error"]
+    assert detail["active_rules"] == [{"id": "default", "version": 1, "priority": 0}]
+    assert active_ids(client) == ["default"]
+
+
+def test_reload_after_fixing_the_file_succeeds(client, rules_file):
+    rules_file.write_text("broken [", encoding="utf-8")
+    assert client.post(RELOAD).status_code == 422
+    rules_file.write_text(WITH_TEAM_RULE, encoding="utf-8")
+    assert client.post(RELOAD).status_code == 200
+    assert active_ids(client) == ["checkout-by-region", "default"]
+
+
+def test_app_refuses_to_start_with_invalid_rules(tmp_path):
+    path = tmp_path / "bad.toml"
+    path.write_text("broken [", encoding="utf-8")
+    with pytest.raises(RuleError):
+        create_app(db_path=str(tmp_path / "a.db"), rules_path=str(path))
