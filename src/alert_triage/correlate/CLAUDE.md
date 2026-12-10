@@ -72,11 +72,22 @@
     静默期从现在重新计时。已关闭的事件收到补发的 resolved 什么都不改。
   - `tick()` 找"已恢复、未关闭"的事件，静默期（`quiet_minutes`，按事件的服务和告警名选规则）
     满了就自动关闭，被锁的改为提醒。完全按库里的 `recovered_at` 判断，停机期间到期的重启后补处理。
-- **8d Flapping**：同一 `label_hash` N 分钟内 firing M 次 -> 事件标记 flapping，
-  之后的反复只记时间线；持续抖动超过过期时间再提醒一次。
+- **8d Flapping**：同一成员（同一来源 + 同一 `label_hash`）N 分钟内 firing M 次 -> 事件标记
+  flapping，之后的反复只记时间线；持续抖动超过过期时间再提醒一次。
+  实现（三条都是 Colin 采纳的推荐）：
+  - 数的是窗口内（按收到时间，恰好 N 分钟前的不算）归入事件的 firing 条数；重发已在接入时去重，
+    每一条都是一次新的故障。只在 `drain()` 归入 firing 时、只数这批涉及的成员，走
+    `alerts_by_incident` 索引。事件重开后仍是同一个事件，计数跨重开累计。
+  - **取消有滞后**：标记要 M 次，取消要最近一个窗口内没有任何成员 firing 超过 1 次（`tick()` 检查），
+    避免在阈值附近反复标记、取消。不再抖动后稳定 firing 或稳定恢复，一个窗口后取消。
+  - **只抑制通知，不改状态**：flapping 的事件照常走 8c 关闭、重开，状态机不变；
+    "不通知"由 notify 读 `incident.flapping` 实现。
+  - 过期提醒：标记满 `flap_expire_minutes` 仍在抖动，时间线记 `flapping_persisting`
+    （带标记以来的 firing 次数），每次标记只提醒一次，取消后再标记会再提醒。
+  - `flap_threshold = 0` 关闭检测（与 `min_members = 0` 同一约定）；关闭后已有的标记由 `tick()` 取消。
 - 8c、8d 只抑制通知；告警本身归入事件。
 - 默认值：聚合默认不启用（全局规则 `min_members = 0`，规则文件里只放示例）；
-  `hold_minutes` = 30；X = 5 分钟；N = 30 分钟、M = 3 次；重开窗口 30 分钟。
+  `hold_minutes` = 30；X = 5 分钟；N = 30 分钟、M = 3 次、过期 60 分钟；重开窗口 30 分钟。
 - "活跃"只看状态：firing 且之后没有收到 resolved。发送方失联时事件保持 open
   （宁可多开，不静默吞掉，根目录第 5 条）。
 - 参数放在 `rules/correlate.toml`（`correlate/rules.py`），格式与指纹规则相同
@@ -105,7 +116,8 @@
 - 聚合：9 个节点不开、第 10 个开并升级；`hold_minutes` 边界（差 1 秒 / 恰好满）；
   同一节点重复不算多个成员；单节点满 `hold_minutes` 开低级别事件；恢复 -> 抑制；
   聚合也管重开；停机期间 hold 到期，重启后补处理
-- 静默期内再次 firing 不重新通知；同一告警 N 分钟内第 M 次 firing -> flapping
+- 静默期内再次 firing 不重新通知；同一告警 N 分钟内第 M 次 firing -> flapping；
+  恰好 N 分钟前的不算；不同成员各一次不算；跨重开累计；只标记一次；取消的滞后；过期只提醒一次
 - `startsAt` 很久以前的告警照常关联（活跃看处理时间）；乱序到达
 - resolved 先于 firing 到达（同批 / 跨批）；同一批里 firing 在前、resolved 在后是正常顺序；
   上一次故障的 resolved 不影响下一次；别的成员、别的来源的 resolved 不算

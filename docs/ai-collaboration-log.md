@@ -198,6 +198,13 @@
   `min_members = 0` 表示不启用，保持"全局规则写全所有参数"的约定不破例。
 - **结果**：根目录 8b 措辞修改；关联规则升到第 3 版（`min_members`、`hold_minutes`、`escalate`）。
 
+### 19. 8d flapping 的三个取舍（2026-12-10）
+
+- **背景**：AI 设计 8d 时给出三条推荐：取消加滞后（降到 1 次以下才取消）、只抑制通知不改状态机、
+  `flap_threshold = 0` 表示不启用。
+- **建议**：Colin 全部采纳。
+- **结果**：关联规则升到第 4 版（`flap_window_minutes`、`flap_threshold`、`flap_expire_minutes`）。
+
 ---
 
 ## AI 的错误

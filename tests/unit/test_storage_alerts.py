@@ -320,3 +320,12 @@ def test_only_held_alerts_still_make_a_fingerprint_pending(repo):
     repo.hold(1)
     assert repo.pending(FP.fingerprint) == []
     assert repo.pending_fingerprints() == [FP.fingerprint]
+
+
+def test_member_firings_query_uses_the_incident_index(conn):
+    sql = (
+        "SELECT COUNT(*) FROM alerts WHERE incident_id = 1 AND source = 's' AND label_hash = 'h'"
+        " AND status = 'firing' AND first_received_at > 't'"
+    )
+    plan = " ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))
+    assert "alerts_by_incident (incident_id=? AND source=? AND label_hash=?)" in plan

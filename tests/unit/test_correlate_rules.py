@@ -7,6 +7,7 @@ import pytest
 
 from alert_triage.correlate.rules import (
     CorrelateSettings,
+    Flapping,
     RuleBook,
     load_rules,
     parse_rules,
@@ -20,12 +21,15 @@ from alert_triage.storage.sqlite import connect
 DEFAULT_RULES = Path(__file__).parents[2] / "rules" / "correlate.toml"
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
 CHECKOUT = {"service": "checkout-api", "alertname": "HighLatency"}
+# 全局规则的 flapping 默认值（与 rules/correlate.toml 相同）
+FLAP = Flapping(window=timedelta(minutes=30), threshold=3, expire=timedelta(minutes=60))
 
 
 def global_rule(**overrides):
     rule = {"id": "default", "version": 1, "priority": 0, "scope": {"global": True},
             "reopen_window_minutes": 30, "quiet_minutes": 5,
-            "min_members": 0, "hold_minutes": 30, "escalate": []}
+            "min_members": 0, "hold_minutes": 30, "escalate": [],
+            "flap_window_minutes": 30, "flap_threshold": 3, "flap_expire_minutes": 60}
     rule.update(overrides)
     return rule
 
@@ -44,7 +48,7 @@ def parse(*rules):
 
 def test_default_rules_file_is_valid():
     rules = load_rules(DEFAULT_RULES)
-    assert settings_for(CHECKOUT, rules) == CorrelateSettings("default", 3, timedelta(minutes=30), timedelta(minutes=5), None
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings("default", 4, timedelta(minutes=30), timedelta(minutes=5), None, FLAP
 )
 
 
@@ -52,20 +56,20 @@ def test_default_rules_file_is_valid():
 
 def test_service_rule_overrides_the_global_value():
     rules = parse(global_rule(), service_rule(reopen_window_minutes=120))
-    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=120), timedelta(minutes=5), None
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=120), timedelta(minutes=5), None, FLAP
 )
 
 
 def test_other_services_use_the_global_rule():
     rules = parse(global_rule(), service_rule(reopen_window_minutes=120))
     other = {"service": "payment-db", "alertname": "HighLatency"}
-    assert settings_for(other, rules) == CorrelateSettings("default", 1, timedelta(minutes=30), timedelta(minutes=5), None
+    assert settings_for(other, rules) == CorrelateSettings("default", 1, timedelta(minutes=30), timedelta(minutes=5), None, FLAP
 )
 
 
 def test_unset_field_falls_back_to_the_global_rule_but_rule_id_is_the_service_rule():
     rules = parse(global_rule(), service_rule())  # 服务规则什么参数都没写
-    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=30), timedelta(minutes=5), None
+    assert settings_for(CHECKOUT, rules) == CorrelateSettings("checkout", 1, timedelta(minutes=30), timedelta(minutes=5), None, FLAP
 )
 
 
@@ -119,7 +123,7 @@ def test_changing_reopen_window_without_bumping_version_is_rejected(tmp_path):
     with pytest.raises(RuleError, match="bump the version"):
         book.reload(history, T0)
     assert settings_for(CHECKOUT, book.rules).reopen_window == timedelta(minutes=30)
-    assert set(history.known("correlate")) == {("default", 3)}
+    assert set(history.known("correlate")) == {("default", 4)}
     assert history.known("fingerprint") == {}  # 两类规则各记各的，同名 id 互不影响
     conn.close()
 
@@ -129,7 +133,7 @@ def test_changing_reopen_window_without_bumping_version_is_rejected(tmp_path):
 def test_service_rule_can_override_quiet_minutes_only():
     rules = parse(global_rule(), service_rule(quiet_minutes=15))
     assert settings_for(CHECKOUT, rules) == CorrelateSettings(
-        "checkout", 1, timedelta(minutes=30), timedelta(minutes=15), None
+        "checkout", 1, timedelta(minutes=30), timedelta(minutes=15), None, FLAP
     )
 
 
@@ -209,3 +213,25 @@ def test_aggregation_example_in_toml_parses(tmp_path):
     node_cpu = settings_for({"service": "node", "alertname": "HighCPU"}, rules)
     assert node_cpu.rule_id == "node-cpu-aggregate"
     assert node_cpu.aggregation.escalate == ((10, "P2"), (30, "P1"))
+
+
+# ---------- 8d flapping 参数 ----------
+
+def test_flapping_settings_come_from_the_global_rule_by_default():
+    assert settings_for(CHECKOUT, parse(global_rule())).flapping == FLAP
+
+
+def test_service_rule_can_turn_flapping_off():
+    rules = parse(global_rule(), service_rule(flap_threshold=0))
+    assert settings_for(CHECKOUT, rules).flapping is None
+
+
+@pytest.mark.parametrize(("overrides", "message"), [
+    ({"flap_threshold": 1}, "flap_threshold"),
+    ({"flap_threshold": -2}, "flap_threshold"),
+    ({"flap_window_minutes": 0}, "flap_window_minutes"),
+    ({"flap_expire_minutes": "60"}, "flap_expire_minutes"),
+])
+def test_invalid_flapping_settings_are_rejected(overrides, message):
+    with pytest.raises(RuleError, match=message):
+        parse(global_rule(), service_rule(**overrides))

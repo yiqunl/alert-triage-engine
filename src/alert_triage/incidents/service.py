@@ -157,13 +157,47 @@ class IncidentService:
         self._repo.append(incident.id, TimelineEntry(at=now, kind=m.AWAITING_MANUAL_RESOLVE))
         return True
 
-    def set_flapping(self, incident: Incident, flapping: bool, *, now: datetime) -> Incident:
+    def set_flapping(
+        self, incident: Incident, flapping: bool, *, now: datetime, detail: dict | None = None
+    ) -> Incident:
+        """标记或取消 flapping（8d）。已经是这个状态就什么都不做，也不记时间线。"""
         if incident.flapping == flapping:
             return incident
         updated = replace(incident, flapping=flapping)
         kind = m.FLAPPING_MARKED if flapping else m.FLAPPING_CLEARED
-        self._repo.update(updated, TimelineEntry(at=now, kind=kind))
+        self._repo.update(updated, TimelineEntry(at=now, kind=kind, detail=detail or {}))
         return updated
+
+    def flapping_incidents(self) -> list[Incident]:
+        """已标记 flapping 的事件（含已关闭的）。"""
+        return self._repo.flapping()
+
+    def flapping_marked_at(self, incident: Incident) -> datetime | None:
+        """这一次被标记 flapping 的时间（时间线里最后一条"标记"）；没被标记返回 None。"""
+        if not incident.flapping:
+            return None
+        marks = [e.at for e in self._repo.timeline(incident.id) if e.kind == m.FLAPPING_MARKED]
+        return marks[-1] if marks else None
+
+    def remind_flapping(self, incident: Incident, *, firings: int, now: datetime) -> bool:
+        """标记满过期时间仍在抖动：时间线记一次提醒，交给 notify（根目录第 5 条）。
+
+        每次标记只提醒一次：这一次标记之后已经提醒过就什么都不做；取消后再次标记会再提醒。
+        firings 是标记以来抖动最多的成员 firing 的次数，被抑制的通知数因此可见。
+        返回是否新写了提醒。
+        """
+        marked_at = self.flapping_marked_at(incident)
+        if marked_at is None:
+            raise ValueError(f"{incident.display_id}: only a flapping incident can be reminded")
+        already = any(
+            e.kind == m.FLAPPING_PERSISTING and e.at >= marked_at for e in self._repo.timeline(incident.id)
+        )
+        if already:
+            return False
+        self._repo.append(
+            incident.id, TimelineEntry(at=now, kind=m.FLAPPING_PERSISTING, detail={"firings": firings})
+        )
+        return True
 
     # ---------- 自动改状态（受 manual_lock 约束） ----------
 

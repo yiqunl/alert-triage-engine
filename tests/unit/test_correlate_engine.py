@@ -121,7 +121,7 @@ def test_storm_on_one_fingerprint_is_one_queue_entry_and_one_incident(engine, co
     assert {r["outcome"] for r in rows(conn)} == {"attached"}
     # 批量归入只记一条时间线
     assert timeline(conn, 1) == [
-        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 2], "correlate_rule": ["default", 3]}),
+        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 2], "correlate_rule": ["default", 4]}),
         (m.ALERTS_ATTACHED, {"count": 1000, "members": 1000}),
     ]
     assert assert_conserved(conn)["pending"] == 0
@@ -242,7 +242,8 @@ def test_firing_after_reopen_window_opens_a_new_incident(engine, conn, clock):
 def test_reopen_window_comes_from_correlate_rules(conn, clock):
     rules = parse_correlate_rules({"rules": [
         {"id": "default", "version": 1, "priority": 0, "scope": {"global": True}, "reopen_window_minutes": 30,
-         "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": []},
+         "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": [],
+         "flap_window_minutes": 30, "flap_threshold": 3, "flap_expire_minutes": 60},
         {"id": "checkout", "version": 3, "priority": 10, "scope": {"service": "checkout-api"},
          "reopen_window_minutes": 120},
     ]})
@@ -608,7 +609,8 @@ def test_late_resolved_for_a_closed_incident_changes_nothing(engine, conn, clock
 def test_quiet_period_comes_from_correlate_rules(conn, clock):
     rules = parse_correlate_rules({"rules": [
         {"id": "default", "version": 2, "priority": 0, "scope": {"global": True},
-         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": []},
+         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": [],
+         "flap_window_minutes": 30, "flap_threshold": 3, "flap_expire_minutes": 60},
         {"id": "checkout-slow-close", "version": 1, "priority": 10,
          "scope": {"service": "checkout-api"}, "quiet_minutes": 15},
     ]})
@@ -668,8 +670,9 @@ NODE_CPU = {"service": "node", "alertname": "HighCPU"}
 def agg(conn, clock):
     """单节点 CPU 告警：10 个成员同时 firing 才开事件，30 个升到 P1；单个成员持续 60 分钟也开。"""
     rules = parse_correlate_rules({"rules": [
-        {"id": "default", "version": 3, "priority": 0, "scope": {"global": True},
-         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": []},
+        {"id": "default", "version": 4, "priority": 0, "scope": {"global": True},
+         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": [],
+         "flap_window_minutes": 30, "flap_threshold": 3, "flap_expire_minutes": 60},
         {"id": "node-cpu", "version": 1, "priority": 20, "scope": {"service": "node", "alertname": "HighCPU"},
          "min_members": 10, "hold_minutes": 60, "escalate": [[10, "P2"], [30, "P1"]]},
     ]})
@@ -820,8 +823,9 @@ def test_hold_expired_during_downtime_opens_after_restart(tmp_path, clock):
     path = str(tmp_path / "restart.db")
     conn = connect(path)
     rules = parse_correlate_rules({"rules": [
-        {"id": "default", "version": 3, "priority": 0, "scope": {"global": True},
-         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 3, "hold_minutes": 60, "escalate": []},
+        {"id": "default", "version": 4, "priority": 0, "scope": {"global": True},
+         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 3, "hold_minutes": 60, "escalate": [],
+         "flap_window_minutes": 30, "flap_threshold": 3, "flap_expire_minutes": 60},
     ]})
     first = CorrelationEngine(conn, rulebooks(rules), clock)
     cpu_fire(conn, first, clock, "n0")
@@ -849,3 +853,156 @@ def test_pending_is_zero_once_the_clock_passes_hold(agg, conn, clock):
     agg.tick()
     c = assert_conserved(conn)
     assert (c["pending"], c["suppressed"], c["attached"]) == (0, 2, 2)
+
+
+# ---------- 8d：flapping 标记 ----------
+# 默认规则：同一成员 30 分钟内 firing 3 次 -> 标记；标记满 60 分钟仍在抖动 -> 提醒一次。
+
+def flap_once(conn, engine, clock, pod="p1", up_seconds=60):
+    """一次完整的抖动：新的一次 firing（开始时间是现在），up_seconds 后恢复。"""
+    started = clock.now()
+    ingest(conn, engine, make_alert(clock, pod=pod, starts_at=started))
+    engine.drain()
+    clock.advance(up_seconds)
+    ingest(conn, engine, make_alert(clock, pod=pod, status="resolved", starts_at=started))
+    engine.drain()
+
+
+def flapping(conn, incident_id=1):
+    return incident(conn, incident_id).flapping
+
+
+def test_third_firing_within_the_window_marks_flapping(engine, conn, clock):
+    flap_once(conn, engine, clock)
+    clock.advance(60)
+    flap_once(conn, engine, clock)
+    clock.advance(60)
+    assert not flapping(conn)
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))
+    engine.drain()
+    assert flapping(conn)
+    marked = [d for k, d in timeline(conn, 1) if k == m.FLAPPING_MARKED]
+    assert marked == [{"source": "prom", "label_hash": make_alert(clock).label_hash, "firings": 3}]
+
+
+def test_firing_exactly_one_window_ago_no_longer_counts(engine, conn, clock):
+    flap_once(conn, engine, clock)  # 第 1 次在 T0
+    clock.advance(10 * 60 - 60)
+    flap_once(conn, engine, clock)  # 第 2 次在 T0 + 10 分钟
+    clock.advance(20 * 60 - 60)     # 现在恰好 T0 + 30 分钟：第 1 次已经出了窗口
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))
+    engine.drain()
+    assert not flapping(conn)
+
+
+def test_different_members_firing_once_each_is_not_flapping(engine, conn, clock):
+    for pod in ("p1", "p2", "p3", "p4"):
+        fire(conn, engine, clock, pod=pod)
+    assert not flapping(conn)
+
+
+def test_flapping_counts_across_reopens(engine, conn, clock):
+    """每次恢复后静默满 5 分钟事件就关闭，下一次 firing 重开——仍是同一个事件，计数累计。"""
+    for _ in range(2):
+        flap_once(conn, engine, clock)
+        clock.advance(6 * 60)
+        engine.tick()
+        assert incident(conn).status == "resolved"
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))
+    engine.drain()
+    assert [r["id"] for r in incidents(conn)] == [1]
+    assert incident(conn).status == "open"  # 状态照常变化，只是之后不通知
+    assert flapping(conn)
+
+
+def test_flapping_is_marked_once(engine, conn, clock):
+    for _ in range(5):
+        flap_once(conn, engine, clock)
+        clock.advance(60)
+    assert kinds(conn).count(m.FLAPPING_MARKED) == 1
+
+
+def test_flapping_clears_only_after_a_quiet_window(engine, conn, clock):
+    for _ in range(3):
+        flap_once(conn, engine, clock)
+        clock.advance(60)
+    assert flapping(conn)
+    clock.advance(20 * 60)
+    engine.tick()
+    assert flapping(conn)  # 窗口内仍有成员 firing 了不止 1 次
+
+    clock.advance(10 * 60)  # 最近 30 分钟内没有任何成员 firing 超过 1 次
+    engine.tick()
+    assert not flapping(conn)
+    assert kinds(conn)[-1] == m.FLAPPING_CLEARED
+
+
+def test_steady_firing_after_flapping_clears_the_mark(engine, conn, clock):
+    """不再抖动、稳定 firing：一个窗口之后取消标记，之后的变化照常通知。"""
+    for _ in range(2):
+        flap_once(conn, engine, clock)
+        clock.advance(60)
+    ingest(conn, engine, make_alert(clock, starts_at=clock.now()))  # 第 3 次，之后一直 firing
+    engine.drain()
+    assert flapping(conn)
+    clock.advance(30 * 60)
+    engine.tick()
+    assert not flapping(conn)
+    assert incident(conn).status == "open"
+
+
+def test_persistent_flapping_is_reminded_once_per_mark(engine, conn, clock):
+    def flap_for(minutes):
+        for _ in range(minutes // 5):
+            flap_once(conn, engine, clock, up_seconds=60)
+            clock.advance(4 * 60)
+            engine.tick()
+
+    flap_for(15)
+    assert flapping(conn)
+    flap_for(45)  # 标记后约 50 分钟：还没到 60 分钟
+    assert m.FLAPPING_PERSISTING not in kinds(conn)
+    flap_for(30)  # 超过 60 分钟，仍在抖动
+    reminders = [d for k, d in timeline(conn, 1) if k == m.FLAPPING_PERSISTING]
+    assert len(reminders) == 1
+    # 第 3 次（T0+10 分钟）标记，T0+70 分钟的 tick 提醒：标记之后的第 4–14 次，共 11 次被抑制的反复可见
+    assert reminders[0]["firings"] == 11
+
+    clock.advance(31 * 60)  # 不再抖动 -> 取消
+    engine.tick()
+    assert not flapping(conn)
+    flap_for(15)            # 再次抖动 -> 重新标记
+    flap_for(70)
+    assert kinds(conn).count(m.FLAPPING_PERSISTING) == 2
+
+
+def test_locked_incident_is_still_marked_flapping(engine, conn, clock):
+    fire(conn, engine, clock)
+    svc = IncidentService(IncidentRepository(conn))
+    svc.ack(svc.get(1), actor="colin", now=clock.now())
+    for _ in range(3):
+        flap_once(conn, engine, clock)
+        clock.advance(60)
+    assert flapping(conn)
+    assert incident(conn).status == "ack"
+
+
+def test_flapping_detection_can_be_turned_off(conn, clock):
+    rules = parse_correlate_rules({"rules": [
+        {"id": "default", "version": 4, "priority": 0, "scope": {"global": True},
+         "reopen_window_minutes": 30, "quiet_minutes": 5, "min_members": 0, "hold_minutes": 30, "escalate": [],
+         "flap_window_minutes": 30, "flap_threshold": 0, "flap_expire_minutes": 60},
+    ]})
+    engine = CorrelationEngine(conn, rulebooks(rules), clock)
+    for _ in range(5):
+        flap_once(conn, engine, clock)
+        clock.advance(60)
+    assert not flapping(conn)
+
+
+def test_conservation_holds_while_flapping(engine, conn, clock):
+    for _ in range(4):
+        flap_once(conn, engine, clock)
+        clock.advance(60)
+    c = assert_conserved(conn)
+    assert (c["attached"], c["pending"], c["suppressed"]) == (8, 0, 0)

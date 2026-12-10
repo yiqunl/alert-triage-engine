@@ -10,7 +10,7 @@
 # 默认规则：所有参数的默认值。
 [[rules]]
 id = "default"
-version = 3
+version = 4
 priority = 0
 scope = { global = true }
 # 事件 resolved 之后，同一指纹在这个时间内再次 firing：重开原事件（被人工关闭的事件则新建并关联）；
@@ -27,6 +27,13 @@ min_members = 0
 hold_minutes = 30
 # 按同时 firing 的成员数升级严重度，只升不降：[[成员数, 级别], ...]
 escalate = []
+# 8d flapping：同一条告警（同一来源 + 同一 label_hash）flap_window_minutes 内 firing flap_threshold 次，
+# 事件标记为 flapping：之后的反复只记时间线、不通知（状态照常变化）。
+# 最近一个窗口内没有任何告警 firing 超过 1 次时取消标记。0 = 不启用。
+# 标记满 flap_expire_minutes 仍在抖动，再提醒一次（抑制保险，根目录第 5 条）。
+flap_window_minutes = 30
+flap_threshold = 3
+flap_expire_minutes = 60
 
 # 服务规则示例（取消注释即可使用）：checkout-api 的事件 2 小时内复发都算同一个事件。
 #

@@ -189,6 +189,13 @@ everything has recovered again. The quiet period is checked against stored times
 an incident whose quiet period ended while the service was down is closed right after
 restart.
 
+**Flapping.** If one alert (one source and label set) fires 3 times within 30 minutes, the
+incident is marked as flapping. Its state still changes as usual, but the repeated changes
+are meant to be recorded in the timeline only, not sent as new notifications. The mark is
+cleared once no alert in the incident has fired more than once in the last 30 minutes. If it
+is still flapping after 60 minutes, the timeline records one reminder with how many repeats
+were held back. All three numbers are settings in `rules/correlate.toml`.
+
 **Acknowledging locks the incident.** When someone acks an incident (or manually
 reopens one), it gets a `manual_lock`: automation can still add alerts, raise the
 severity, and mark recovery or flapping, but it can no longer change the incident's

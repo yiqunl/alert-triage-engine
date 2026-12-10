@@ -1,4 +1,4 @@
-"""关联规则：控制关联引擎的参数（重开窗口、8b 聚合、8c 静默期，之后还有 8d flapping）。
+"""关联规则：控制关联引擎的参数（重开窗口、8b 聚合、8c 静默期、8d flapping）。
 
 规则文件的公共部分（scope、priority、规则集校验、版本号保护、重新加载）在 alert_triage.rulebase，
 与指纹规则相同。和指纹规则的一点不同：**服务规则里没写的字段，取全局规则的值**——
@@ -17,6 +17,9 @@
     min_members = 0          # 8b 聚合：0 = 不启用
     hold_minutes = 30
     escalate = []            # 阶梯：[[成员数, 级别], ...]，如 [[10, "P2"], [30, "P1"]]
+    flap_window_minutes = 30 # 8d flapping
+    flap_threshold = 3       # 0 = 不启用
+    flap_expire_minutes = 60
 """
 
 import json
@@ -30,7 +33,11 @@ from alert_triage.incidents.model import SEVERITY_ORDER as SEVERITIES  # 从低�
 from alert_triage.rulebase import RuleError, Scope
 
 # 规则自己的参数字段（除 id / version / priority / scope 外）
-SETTING_KEYS = ("reopen_window_minutes", "quiet_minutes", "min_members", "hold_minutes", "escalate")
+SETTING_KEYS = (
+    "reopen_window_minutes", "quiet_minutes",
+    "min_members", "hold_minutes", "escalate",
+    "flap_window_minutes", "flap_threshold", "flap_expire_minutes",
+)
 RULE_KEYS = rulebase.COMMON_KEYS | set(SETTING_KEYS)
 
 
@@ -48,6 +55,20 @@ class CorrelateRule:
     min_members: int | None = None
     hold_minutes: int | None = None
     escalate: tuple[tuple[int, str], ...] | None = None
+    # 8d flapping：同一成员 flap_window_minutes 内 firing flap_threshold 次 -> 事件标记 flapping
+    # （0 = 不启用）；标记满 flap_expire_minutes 仍在抖动，提醒一次
+    flap_window_minutes: int | None = None
+    flap_threshold: int | None = None
+    flap_expire_minutes: int | None = None
+
+
+@dataclass(frozen=True)
+class Flapping:
+    """8d flapping 参数（只有 flap_threshold > 0 时才有）。"""
+
+    window: timedelta
+    threshold: int
+    expire: timedelta
 
 
 @dataclass(frozen=True)
@@ -73,6 +94,7 @@ class CorrelateSettings:
     reopen_window: timedelta
     quiet: timedelta
     aggregation: Aggregation | None  # None = 不聚合，第一条 firing 就开事件（8a）
+    flapping: Flapping | None  # None = 不检测 flapping
 
 
 class RuleBook(rulebase.RuleBook[CorrelateRule]):
@@ -101,12 +123,20 @@ def settings_for(labels: dict[str, str], rules: tuple[CorrelateRule, ...]) -> Co
             hold=timedelta(minutes=value("hold_minutes")),
             escalate=value("escalate"),
         )
+    flapping = None
+    if value("flap_threshold") > 0:
+        flapping = Flapping(
+            window=timedelta(minutes=value("flap_window_minutes")),
+            threshold=value("flap_threshold"),
+            expire=timedelta(minutes=value("flap_expire_minutes")),
+        )
     return CorrelateSettings(
         rule_id=rule.id,
         rule_version=rule.version,
         reopen_window=timedelta(minutes=value("reopen_window_minutes")),
         quiet=timedelta(minutes=value("quiet_minutes")),
         aggregation=aggregation,
+        flapping=flapping,
     )
 
 
@@ -166,19 +196,23 @@ def _parse_rule(raw: Any, index: int) -> CorrelateRule:
         scope=rulebase.parse_scope(raw.get("scope"), where),
         reopen_window_minutes=_minutes(raw, "reopen_window_minutes", where),
         quiet_minutes=_minutes(raw, "quiet_minutes", where),
-        min_members=_min_members(raw, where),
+        min_members=_off_or_count(raw, "min_members", where),
         hold_minutes=_minutes(raw, "hold_minutes", where),
         escalate=_escalate(raw, where),
+        flap_window_minutes=_minutes(raw, "flap_window_minutes", where),
+        flap_threshold=_off_or_count(raw, "flap_threshold", where),
+        flap_expire_minutes=_minutes(raw, "flap_expire_minutes", where),
     )
 
 
-def _min_members(raw: dict, where: str) -> int | None:
-    """0 = 不启用聚合；启用时至少 2（1 个成员就开事件等于不聚合）。"""
-    if "min_members" not in raw:
+def _off_or_count(raw: dict, key: str, where: str) -> int | None:
+    """开关式的计数阈值（min_members、flap_threshold）：0 = 不启用；启用时至少 2
+    （1 个成员就开事件等于不聚合，firing 1 次就算抖动没有意义）。"""
+    if key not in raw:
         return None
-    value = rulebase.int_field(raw, "min_members", where)
+    value = rulebase.int_field(raw, key, where)
     if value < 0 or value == 1:
-        raise RuleError(f"{where}: 'min_members' must be 0 (off) or >= 2")
+        raise RuleError(f"{where}: '{key}' must be 0 (off) or >= 2")
     return value
 
 

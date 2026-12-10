@@ -54,6 +54,7 @@ RECOVERED = "recovered"
 RECOVERY_CLEARED = "recovery_cleared"
 FLAPPING_MARKED = "flapping_marked"
 FLAPPING_CLEARED = "flapping_cleared"
+FLAPPING_PERSISTING = "flapping_persisting"  # 标记满过期时间仍在抖动：再提醒一次（根目录第 5 条）
 AWAITING_MANUAL_RESOLVE = "awaiting_manual_resolve"
 RECURRED_AS = "recurred_as"
 

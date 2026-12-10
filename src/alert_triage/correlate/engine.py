@@ -8,11 +8,11 @@
   **一个指纹一个事务**：事件的变化、时间线、告警的 outcome 一起提交，崩溃时要么都没发生
   （告警仍是待定，重启后重做），要么都完成（不会处理两次）。
 - 内存里只有队列，而队列可以从库里重建：recover() 把所有待定告警的指纹重新入队。
-- tick() 推进计时（8c 静默期）。完全按库里的时间戳判断，没有内存计时器：
-  停机期间到期的事件，重启后第一次 tick() 就补处理。
+- tick() 推进计时（8b hold、8c 静默期、8d flapping 的取消与提醒）。完全按库里的时间戳判断，
+  没有内存计时器：停机期间到期的，重启后第一次 tick() 就补处理。
 
-已实现：8a（第一条 firing 立即开事件）、8b 聚合阈值、resolved 的归属、8c 恢复确认。
-8d flapping、二级关联在后面的增量。
+已实现：8a（第一条 firing 立即开事件）、8b 聚合阈值、resolved 的归属、8c 恢复确认、
+8d flapping 标记。二级关联在后面的增量。
 """
 
 from collections import defaultdict
@@ -117,8 +117,11 @@ class CorrelationEngine:
                 # 批量归入只记一条时间线（背压，根目录第 9 条）
                 members = len({(s.alert.source, s.alert.label_hash) for s in alerts})
                 self._incidents.attach_alerts(incident, count=len(alerts), members=members, now=now)
-                if settings.aggregation and any(s.alert.status == "firing" for s in alerts):
+                firing = [s for s in alerts if s.alert.status == "firing"]
+                if settings.aggregation and firing:
                     incident = self._escalate_by_members(incident, settings, now)
+                if settings.flapping and firing:
+                    incident = self._mark_flapping(incident, firing, settings, now)
                 self._update_recovery(incident, alerts, now)
 
     # ---------- 8b 聚合阈值 ----------
@@ -197,6 +200,48 @@ class CorrelationEngine:
             return incident
         return self._incidents.escalate(incident, severity, reason=f"{members} members firing", now=now)
 
+    # ---------- 8d flapping ----------
+
+    def _mark_flapping(
+        self, incident: m.Incident, firing: list[StoredAlert], settings: CorrelateSettings, now: datetime
+    ) -> m.Incident:
+        """8d：这批归入的 firing 里，某个成员在窗口内 firing 满 flap_threshold 次 -> 标记 flapping。
+
+        只数这批涉及的成员（走 alerts_by_incident 索引）。事件重开后仍是同一个事件，计数跨重开累计。
+        已标记的事件不再数，也不重复记时间线。
+        """
+        if incident.flapping:
+            return incident
+        since = now - settings.flapping.window
+        for source, label_hash in {(s.alert.source, s.alert.label_hash) for s in firing}:
+            firings = self._alerts.member_firings(incident.id, source, label_hash, since)
+            if firings >= settings.flapping.threshold:
+                return self._incidents.set_flapping(
+                    incident, True, now=now,
+                    detail={"source": source, "label_hash": label_hash, "firings": firings},
+                )
+        return incident
+
+    def _tick_flapping(self, now: datetime) -> None:
+        """8d：已标记 flapping 的事件——
+        - 最近一个窗口内没有任何成员 firing 超过 1 次（不再抖动）：取消标记。
+          标记要 flap_threshold 次、取消要降到 1 次，中间的缓冲避免在阈值附近反复标记、取消。
+        - 规则里已关闭 flapping 检测：同样取消。
+        - 还在抖动、标记已满 flap_expire_minutes：提醒一次（每次标记一次，根目录第 5 条）。
+        """
+        rules = self._rulebooks["correlate"].rules
+        for incident in self._incidents.flapping_incidents():
+            labels = {"service": incident.service, "alertname": incident.alertname}
+            flapping = settings_for(labels, rules).flapping
+            with transaction(self._conn):
+                if flapping is None or self._alerts.max_member_firings(incident.id, now - flapping.window) <= 1:
+                    self._incidents.set_flapping(incident, False, now=now)
+                    continue
+                marked_at = self._incidents.flapping_marked_at(incident)
+                if now - marked_at >= flapping.expire:
+                    firings = self._alerts.max_member_firings(incident.id, marked_at)
+                    self._incidents.remind_flapping(incident, firings=firings, now=now)
+
     def _update_recovery(self, incident: m.Incident, alerts: list[StoredAlert], now: datetime) -> None:
         """8c：这次归入的告警是否改变了"事件的告警是否全部恢复"。
 
@@ -222,10 +267,12 @@ class CorrelationEngine:
           在队列里的由 drain() 处理，这里不重复。每个指纹一个事务。
         - 8c：告警全部恢复、静默期已满的事件——没被锁就自动关闭；被锁（已 ack）就提醒人工确认关闭。
           静默期按事件的服务和告警名从关联规则里取（quiet_minutes）。每个事件一个事务。
+        - 8d：已标记 flapping 的事件，取消标记或到期提醒（见 _tick_flapping）。
         """
         now = self._clock.now()
         for fingerprint in sorted(self._held - self._queue.keys()):
             self._process(fingerprint, now)
+        self._tick_flapping(now)
 
         rules = self._rulebooks["correlate"].rules
         for incident in self._incidents.recovered_unresolved():

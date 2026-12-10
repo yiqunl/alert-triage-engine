@@ -249,6 +249,36 @@ class AlertRepository:
         ).fetchone()
         return row["incident_id"] if row else None
 
+    def member_firings(self, incident_id: int, source: str, label_hash: str, since: datetime) -> int:
+        """8d：某个成员在 since 之后（不含）收到、已归入这个事件的 firing 条数。
+
+        重发的同一条 firing 在接入时已去重，所以每一条都是一次新的故障，即"抖动了一次"。
+        走 alerts_by_incident (incident_id, source, label_hash)，只读这个成员的行。
+        """
+        row = self._conn.execute(
+            """
+            SELECT COUNT(*) FROM alerts
+             WHERE incident_id = ? AND source = ? AND label_hash = ?
+               AND status = 'firing' AND first_received_at > ?
+            """,
+            (incident_id, source, label_hash, to_db_time(since)),
+        ).fetchone()
+        return row[0]
+
+    def max_member_firings(self, incident_id: int, since: datetime) -> int:
+        """8d：事件里 firing 次数最多的成员，在 since 之后（不含）firing 了几次。
+        只在 tick() 检查已标记 flapping 的事件时用（这类事件很少）。"""
+        row = self._conn.execute(
+            """
+            SELECT COALESCE(MAX(n), 0) FROM (
+                SELECT COUNT(*) AS n FROM alerts
+                 WHERE incident_id = ? AND status = 'firing' AND first_received_at > ?
+                 GROUP BY source, label_hash)
+            """,
+            (incident_id, to_db_time(since)),
+        ).fetchone()
+        return row[0]
+
     def active_members(self, incident_id: int) -> int:
         """事件里仍在 firing 的成员数（8c）。
 

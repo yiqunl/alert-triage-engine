@@ -39,6 +39,7 @@ CORRELATE_RULES = parse_rules({"rules": [{
     "id": "default", "version": 1, "priority": 0, "scope": {"global": True},
     "reopen_window_minutes": 30, "quiet_minutes": 5,
     "min_members": 100, "hold_minutes": 24 * 60, "escalate": [],
+    "flap_window_minutes": 30, "flap_threshold": 3, "flap_expire_minutes": 60,
 }]})
 
 

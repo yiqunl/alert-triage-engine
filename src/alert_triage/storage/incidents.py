@@ -101,6 +101,11 @@ class IncidentRepository:
         )
         return [_to_incident(row) for row in rows]
 
+    def flapping(self) -> list[Incident]:
+        """已标记 flapping 的事件（含已关闭的）。tick() 据此判断是否取消标记、是否该提醒。"""
+        rows = self._conn.execute("SELECT * FROM incidents WHERE flapping = 1 ORDER BY id")
+        return [_to_incident(row) for row in rows]
+
     def get(self, incident_id: int) -> Incident | None:
         row = self._conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
         return _to_incident(row) if row else None
