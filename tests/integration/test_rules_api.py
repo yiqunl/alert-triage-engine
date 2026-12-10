@@ -86,3 +86,19 @@ def test_app_refuses_to_start_with_invalid_rules(tmp_path):
     path.write_text("broken [", encoding="utf-8")
     with pytest.raises(RuleError):
         create_app(db_path=str(tmp_path / "a.db"), rules_path=str(path))
+
+
+def test_reload_rejects_content_change_without_version_bump(client, rules_file):
+    rules_file.write_text(GLOBAL_ONLY.replace('["pod"]', '["pod", "host"]'), encoding="utf-8")
+    response = client.post(RELOAD)
+    assert response.status_code == 422
+    assert "bump the version" in response.json()["detail"]["error"]
+    assert active_ids(client) == ["default"]
+
+
+def test_app_refuses_to_start_when_version_content_changed(tmp_path, rules_file):
+    db = str(tmp_path / "a.db")
+    create_app(db_path=db, clock=FakeClock(NOW), rules_path=str(rules_file))
+    rules_file.write_text(GLOBAL_ONLY.replace('["pod"]', '["pod", "host"]'), encoding="utf-8")
+    with pytest.raises(RuleError, match="different content"):
+        create_app(db_path=db, clock=FakeClock(NOW), rules_path=str(rules_file))

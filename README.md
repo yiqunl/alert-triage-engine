@@ -119,7 +119,12 @@ curl -X POST http://localhost:8000/rules/fingerprint/reload
 ```
 
 An invalid file is rejected with `422` and a message naming the rule; the previous
-rules stay active. The service also refuses to start with an invalid file. The active
+rules stay active.
+
+Every rule `version` is permanent. The first time an `(id, version)` is loaded, its content
+is recorded in the database, so incidents that record "rule `default` version 1" always mean
+the same rule. Changing a rule without bumping its version, or lowering a version, is
+rejected, even after a restart. The service also refuses to start with an invalid file. The active
 rules are listed in `GET /health`.
 
 > The reload endpoint has no authentication. It is meant for the demo; a production

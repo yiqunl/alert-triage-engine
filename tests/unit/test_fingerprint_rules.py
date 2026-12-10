@@ -1,5 +1,6 @@
 """指纹规则文件加载与校验的单元测试。"""
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,10 @@ from alert_triage.fingerprint.rules import (
     load_rules,
     parse_rules,
 )
+from alert_triage.storage.rules import RuleHistoryRepository
+from alert_triage.storage.sqlite import connect
+
+T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
 
 DEFAULT_RULES = Path(__file__).parents[2] / "rules" / "fingerprint.toml"
 
@@ -247,31 +252,38 @@ def test_invalid_toml_raises_rule_error(tmp_path):
 
 # ---------- 重新加载 ----------
 
+@pytest.fixture
+def history():
+    conn = connect(":memory:")
+    yield RuleHistoryRepository(conn)
+    conn.close()
+
+
 VALID = (
     '[[rules]]\nid = "default"\nversion = {version}\npriority = 0\n'
     'scope = {{ global = true }}\nexclude_labels = ["pod"]\n'
 )
 
 
-def test_rulebook_loads_on_creation(tmp_path):
+def test_rulebook_loads_on_creation(tmp_path, history):
     path = tmp_path / "rules.toml"
     path.write_text(VALID.format(version=1), encoding="utf-8")
-    assert RuleBook(path).rules[0].version == 1
+    assert RuleBook(path, history, T0).rules[0].version == 1
 
 
-def test_rulebook_creation_fails_on_invalid_file(tmp_path):
+def test_rulebook_creation_fails_on_invalid_file(tmp_path, history):
     path = tmp_path / "rules.toml"
     path.write_text("not toml [", encoding="utf-8")
     with pytest.raises(RuleError):
-        RuleBook(path)
+        RuleBook(path, history, T0)
 
 
-def test_reload_picks_up_changes(tmp_path):
+def test_reload_picks_up_changes(tmp_path, history):
     path = tmp_path / "rules.toml"
     path.write_text(VALID.format(version=1), encoding="utf-8")
-    book = RuleBook(path)
+    book = RuleBook(path, history, T0)
     path.write_text(VALID.format(version=2), encoding="utf-8")
-    book.reload()
+    book.reload(history, T0)
     assert book.rules[0].version == 2
 
 
@@ -283,24 +295,24 @@ def test_reload_picks_up_changes(tmp_path):
         VALID.format(version=2).replace("global = true", "service = \"x\""),  # 没有全局规则
     ],
 )
-def test_failed_reload_keeps_old_rules(tmp_path, broken):
+def test_failed_reload_keeps_old_rules(tmp_path, history, broken):
     path = tmp_path / "rules.toml"
     path.write_text(VALID.format(version=1), encoding="utf-8")
-    book = RuleBook(path)
+    book = RuleBook(path, history, T0)
     before = book.rules
     path.write_text(broken, encoding="utf-8")
     with pytest.raises(RuleError):
-        book.reload()
+        book.reload(history, T0)
     assert book.rules is before
 
 
-def test_failed_reload_when_file_is_deleted_keeps_old_rules(tmp_path):
+def test_failed_reload_when_file_is_deleted_keeps_old_rules(tmp_path, history):
     path = tmp_path / "rules.toml"
     path.write_text(VALID.format(version=1), encoding="utf-8")
-    book = RuleBook(path)
+    book = RuleBook(path, history, T0)
     path.unlink()
     with pytest.raises(RuleError, match="cannot read"):
-        book.reload()
+        book.reload(history, T0)
     assert book.rules[0].version == 1
 
 
@@ -310,3 +322,114 @@ def test_file_with_utf8_bom_is_accepted(tmp_path):
     path.write_text(VALID.format(version=1), encoding="utf-8-sig")
     assert path.read_bytes().startswith(b"\xef\xbb\xbf")
     assert load_rules(path)[0].id == "default"
+
+
+# ---------- 版本号保护：同一版本内容不能变，版本号只能往上走 ----------
+
+def edited(version):
+    """内容和 VALID 不同（多排除一个标签）的同名规则。"""
+    return VALID.format(version=version).replace('["pod"]', '["pod", "host"]')
+
+
+@pytest.fixture
+def book(tmp_path, history):
+    path = tmp_path / "rules.toml"
+    path.write_text(VALID.format(version=1), encoding="utf-8")
+    return RuleBook(path, history, T0)
+
+
+def test_reload_same_file_again_is_allowed(book, history):
+    book.reload(history, T0 + timedelta(minutes=1))
+    assert book.rules[0].version == 1
+
+
+def test_changing_content_without_bumping_version_is_rejected(book, history):
+    before = book.rules
+    book.path.write_text(edited(1), encoding="utf-8")
+    with pytest.raises(RuleError, match="version 1 was already loaded with different content"):
+        book.reload(history, T0)
+    assert book.rules is before
+
+
+@pytest.mark.parametrize("field_change", [
+    ('priority = 0', 'priority = 5'),                 # priority 也算内容
+    ('exclude_labels = ["pod"]', 'include_labels = ["pod"]'),  # include / exclude 互换
+])
+def test_any_content_field_counts_as_a_change(book, history, field_change):
+    book.path.write_text(VALID.format(version=1).replace(*field_change), encoding="utf-8")
+    with pytest.raises(RuleError, match="different content"):
+        book.reload(history, T0)
+
+
+def test_label_order_is_not_a_change(book, history):
+    book.path.write_text(edited(2), encoding="utf-8")
+    book.reload(history, T0)
+    book.path.write_text(edited(2).replace('["pod", "host"]', '["host", "pod"]'), encoding="utf-8")
+    book.reload(history, T0)  # 同样的标签集合，只是顺序不同
+    assert book.rules[0].version == 2
+
+
+def test_bumping_version_allows_new_content(book, history):
+    book.path.write_text(edited(2), encoding="utf-8")
+    book.reload(history, T0)
+    assert book.rules[0].exclude_labels == frozenset({"pod", "host"})
+
+
+def test_version_cannot_go_back(book, history):
+    book.path.write_text(edited(2), encoding="utf-8")
+    book.reload(history, T0)
+    # 即使回到第 1 版原封不动的内容，也不允许：版本号只能往上走
+    book.path.write_text(VALID.format(version=1), encoding="utf-8")
+    with pytest.raises(RuleError, match="lower than the already loaded version 2"):
+        book.reload(history, T0)
+    assert book.rules[0].version == 2
+
+
+def test_history_survives_restart(tmp_path):
+    """重启（新连接、新 RuleBook）后照样拦住"改内容不升版本"。"""
+    db = str(tmp_path / "a.db")
+    path = tmp_path / "rules.toml"
+    path.write_text(VALID.format(version=1), encoding="utf-8")
+    conn = connect(db)
+    RuleBook(path, RuleHistoryRepository(conn), T0)
+    conn.close()
+
+    path.write_text(edited(1), encoding="utf-8")
+    conn = connect(db)
+    with pytest.raises(RuleError, match="different content"):
+        RuleBook(path, RuleHistoryRepository(conn), T0 + timedelta(days=1))
+    conn.close()
+
+
+def test_history_keeps_first_loaded_content_and_time(book, history):
+    book.path.write_text(edited(2), encoding="utf-8")
+    book.reload(history, T0 + timedelta(hours=1))
+    book.reload(history, T0 + timedelta(hours=2))  # 再次加载不覆盖登记时间
+    known = history.known("fingerprint")
+    assert set(known) == {("default", 1), ("default", 2)}
+    assert '"pod"' in known[("default", 1)] and '"host"' not in known[("default", 1)]
+    row = history._conn.execute(
+        "SELECT first_loaded_at FROM rule_versions WHERE rule_id = 'default' AND version = 2"
+    ).fetchone()
+    assert row["first_loaded_at"].startswith("2026-12-10T10:00")
+
+
+def test_removed_rule_cannot_return_with_old_version(tmp_path, history):
+    """删掉一条规则后再加回来，版本号也不能低于删除前的版本。"""
+    team = (
+        '[[rules]]\nid = "team"\nversion = {v}\npriority = 10\n'
+        'scope = {{ service = "checkout-api" }}\ninclude_labels = ["region"]\n'
+    )
+    path = tmp_path / "rules.toml"
+    path.write_text(VALID.format(version=1) + team.format(v=3), encoding="utf-8")
+    book = RuleBook(path, history, T0)
+    path.write_text(VALID.format(version=1), encoding="utf-8")  # 删掉 team
+    book.reload(history, T0)
+    path.write_text(VALID.format(version=1) + team.format(v=1), encoding="utf-8")
+    with pytest.raises(RuleError, match="versions only go up"):
+        book.reload(history, T0)
+
+
+def test_history_is_per_kind(history):
+    history.register("correlate", [("default", 5, "{}")], T0)
+    assert history.known("fingerprint") == {}

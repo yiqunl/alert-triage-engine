@@ -12,13 +12,19 @@
     priority = 0
     scope = { global = true }
     exclude_labels = ["instance", "pod"]
+
+版本规则：同一个 (id, version) 内容一旦加载过就不能再变，要改内容必须升版本号；
+版本号只能往上走。加载过的版本记在数据库里（storage/rules.py），重启后照样检查。
 """
 
+import json
 import tomllib
+from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
+RULE_KIND = "fingerprint"  # 在规则历史表里的类别名
 RULE_KEYS = {"id", "version", "priority", "scope", "include_labels", "exclude_labels"}
 
 
@@ -49,21 +55,73 @@ class FingerprintRule:
     exclude_labels: frozenset[str] | None = None
 
 
+class RuleHistory(Protocol):
+    """规则历史的读写接口，由 storage.rules.RuleHistoryRepository 实现。"""
+
+    def known(self, kind: str) -> dict[tuple[str, int], str]: ...
+
+    def register(self, kind: str, entries: list[tuple[str, int, str]], now: datetime) -> None: ...
+
+
 class RuleBook:
     """持有当前生效的规则，支持手动重新加载。
 
     启动时规则文件不合法就直接失败（服务不带着坏规则启动）。
-    重新加载时先完整校验新文件，通过才整体替换；失败则抛 RuleError，旧规则保持生效，
-    绝不进入"没有规则"或"只换了一半"的状态。
+    重新加载时先完整校验新文件（含版本历史检查），通过才登记历史并整体替换；
+    失败则抛 RuleError，旧规则保持生效，绝不进入"没有规则"或"只换了一半"的状态。
+
+    history 每次调用时传入而不是保存下来：SQLite 连接不能跨线程，启动时和处理请求时
+    用的不是同一个连接。
     """
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, history: RuleHistory, now: datetime):
         self.path = Path(path)
-        self.rules = load_rules(self.path)
+        self.rules = _load_and_register(self.path, history, now)
 
-    def reload(self) -> None:
-        new_rules = load_rules(self.path)  # 失败在这里抛出，下面的替换不会执行
+    def reload(self, history: RuleHistory, now: datetime) -> None:
+        new_rules = _load_and_register(self.path, history, now)  # 失败在这里抛出，不会替换
         self.rules = new_rules
+
+
+def _load_and_register(path: Path, history: RuleHistory, now: datetime) -> tuple[FingerprintRule, ...]:
+    rules = load_rules(path)
+    check_history(rules, history.known(RULE_KIND))
+    history.register(RULE_KIND, [(r.id, r.version, rule_content(r)) for r in rules], now)
+    return rules
+
+
+def rule_content(rule: FingerprintRule) -> str:
+    """规则内容（除 id、version 外的全部字段）的规范化 JSON，用来判断"内容变没变"。
+
+    priority 和 scope 也算内容：它们改变的是"哪些告警用这条规则"，同样影响归类结果。
+    """
+    return json.dumps(
+        {
+            "priority": rule.priority,
+            "scope": {"service": rule.scope.service, "alertname": rule.scope.alertname},
+            "include_labels": sorted(rule.include_labels) if rule.include_labels is not None else None,
+            "exclude_labels": sorted(rule.exclude_labels) if rule.exclude_labels is not None else None,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+
+
+def check_history(rules: tuple[FingerprintRule, ...], known: dict[tuple[str, int], str]) -> None:
+    """对照已加载过的版本检查：内容变了必须升版本，版本号不能回退。"""
+    for rule in rules:
+        previous = known.get((rule.id, rule.version))
+        if previous is not None and previous != rule_content(rule):
+            raise RuleError(
+                f"rule '{rule.id}': version {rule.version} was already loaded with different "
+                f"content; bump the version to change it"
+            )
+        latest = max((v for (rule_id, v) in known if rule_id == rule.id), default=0)
+        if rule.version < latest:
+            raise RuleError(
+                f"rule '{rule.id}': version {rule.version} is lower than the already loaded "
+                f"version {latest}; versions only go up"
+            )
 
 
 def load_rules(path: str | Path) -> tuple[FingerprintRule, ...]:

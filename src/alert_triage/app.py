@@ -6,7 +6,7 @@
 """
 
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 from fastapi import FastAPI, Request
 
@@ -16,6 +16,7 @@ from alert_triage.fingerprint.routes import summarize
 from alert_triage.fingerprint.rules import RuleBook
 from alert_triage.ingest.routes import build_router as build_ingest_router
 from alert_triage.storage.alerts import AlertRepository
+from alert_triage.storage.rules import RuleHistoryRepository
 from alert_triage.storage.sqlite import connect
 
 
@@ -27,9 +28,10 @@ def create_app(
     db_path = db_path or os.environ.get("ALERT_TRIAGE_DB", "alert_triage.db")
     rules_path = rules_path or os.environ.get("ALERT_TRIAGE_RULES", "rules/fingerprint.toml")
     clock = clock or SystemClock()
-    # 规则在这里加载而不是在 lifespan 里：文件不合法时立刻失败，服务不会带着坏规则启动。
-    # 它不是 SQLite 连接，没有线程限制。
-    rules = RuleBook(rules_path)
+    # 规则在这里加载而不是在 lifespan 里：文件不合法（含版本号违规）时立刻失败，
+    # 服务不会带着坏规则启动。对照版本历史要读库，这里单独开一个连接，用完就关。
+    with closing(connect(db_path)) as conn:
+        rules = RuleBook(rules_path, RuleHistoryRepository(conn), clock.now())
 
     # 连接必须在 lifespan 里创建：lifespan 和所有 async 接口运行在同一个事件循环线程，
     # 而 SQLite 连接不能跨线程使用。若在 create_app 里直接创建，调用 create_app 的线程
@@ -38,11 +40,13 @@ def create_app(
     async def lifespan(app: FastAPI):
         conn = connect(db_path)
         app.state.repo = AlertRepository(conn)
+        app.state.rule_history = RuleHistoryRepository(conn)
         yield
         conn.close()
 
     app = FastAPI(title="AlertTriage", lifespan=lifespan)
     app.state.rules = rules
+    app.state.clock = clock
     app.include_router(build_ingest_router(clock))
     app.include_router(fingerprint_router)
 

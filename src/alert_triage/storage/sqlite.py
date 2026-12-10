@@ -68,6 +68,17 @@ CREATE TABLE IF NOT EXISTS incident_timeline (
     detail      TEXT    NOT NULL   -- JSON
 );
 CREATE INDEX IF NOT EXISTS timeline_by_incident ON incident_timeline (incident_id, id);
+
+-- 规则历史：每个 (规则 id, 版本) 第一次加载时的内容。只追加。
+-- 保证"同一个版本号永远指同一份规则"，事件里记录的 (id, version) 才有意义（根目录第 13 条）。
+CREATE TABLE IF NOT EXISTS rule_versions (
+    kind            TEXT    NOT NULL,  -- 规则类别：fingerprint（之后还有 correlate）
+    rule_id         TEXT    NOT NULL,
+    version         INTEGER NOT NULL,
+    content         TEXT    NOT NULL,  -- 规则内容（除 id、version 外）的规范化 JSON
+    first_loaded_at TEXT    NOT NULL,
+    PRIMARY KEY (kind, rule_id, version)
+);
 """
 
 

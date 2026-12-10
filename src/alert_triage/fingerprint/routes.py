@@ -14,7 +14,7 @@ router = APIRouter()
 async def reload_fingerprint_rules(request: Request):
     book: RuleBook = request.app.state.rules
     try:
-        book.reload()
+        book.reload(request.app.state.rule_history, request.app.state.clock.now())
     except RuleError as exc:
         # 422：规则文件内容有问题，改好再试；旧规则仍然生效
         raise HTTPException(
