@@ -72,6 +72,7 @@ src/alert_triage/
   incidents/     事件状态机、时间线、RCA 草稿
   notify/        路由模拟（级别 + 值班表）
   generators/    场景生成器：storm、flapping、slow-burn、cascade
+  storage/       repository 层：SQLite 连接、建表、所有 SQL（根目录第 11 条）
   api/, cli/     查询事件、手动 ack、跑场景
   clock.py       可注入时钟（见下文"时间"）
 tests/
