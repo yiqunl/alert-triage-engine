@@ -54,6 +54,36 @@
   - "乱序到达（时间戳秒级倒退）"加入必测边界；首次/最后出现时间必须用 `min`/`max`
     更新，不能直接覆盖。
 
+### 6. 内部告警模型直接采用 Prometheus 格式（2026-12-09）
+
+- **背景**：AI 最初设计了一个自定义的内部 `Alert` 结构，两种来源格式都转换成它。
+- **建议**：Colin 提出舍弃自定义结构，直接用 Prometheus Alertmanager 的格式，
+  `generic` 格式转换成 Prometheus 格式；这样能直接对接 Prometheus，labels 也更便于去重。
+- **讨论**：AI 指出 webhook 外层（receiver、groupLabels 等）是"一次通知"的概念，
+  拆成单条后没有意义；接入元数据也不能放进 labels，否则会破坏指纹。
+- **结果**：内部模型 = Prometheus 单条告警结构 + 接入元数据。写入根目录 CLAUDE.md 第 0 条。
+
+### 7. 判重身份由服务端根据内容计算，不信任发送方的 ID（2026-12-09）
+
+- **背景**：AI 设计的判重键使用发送方提供的 `event_id`，并为"同一个 ID 但内容不同"
+  准备了五种冲突处理方案。
+- **建议**：Colin 认为发送方 ID 复用之类的 bug 不应由服务端处理，两种格式统一按
+  Prometheus 的思路由 labels 算身份。
+- **结果**：幂等键改为 `(source, label_hash, startsAt, status)`，`label_hash` 由服务端
+  对全部 labels 计算。ID 由内容算出，"同一个 ID 但内容不同"从根本上不会发生，
+  冲突处理整类问题消失。AI 补充：`label_hash` 必须与关联指纹分开命名（前者用全部
+  labels，后者去掉高基数标签）。更新根目录 CLAUDE.md 第 2 条。
+
+### 8. 团队可按需调整告警聚合粒度（2026-12-09）
+
+- **背景**：Colin 提出让发送方在请求里指定用于判重的 labels。
+- **讨论**：AI 指出放在判重层会把不同 pod 的真实告警当重复吞掉，下游看不到影响范围；
+  且请求里的配置会随发送方升级而变化，Prometheus 也发不出这个字段。
+  AI 先问清了 Colin 的真实场景：团队觉得告警太碎想合并，或需要更细粒度。
+- **结果**：判重固定用全部 labels；可配置的是**关联指纹**用哪些 labels，放在服务端
+  规则文件里，按 scope 配置、带版本号。团队提需求，改配置文件即可。更新根目录
+  CLAUDE.md 第 1 条。
+
 ---
 
 ## AI 的错误
@@ -75,3 +105,39 @@
 - **发现方式**：Colin 关于时钟漂移的提问（见"Colin 的建议"第 5 条）。
 - **修正**：`SystemClock` 记住上一次返回的时间；系统时间比它早时返回上一次的值，
   保证引擎时间只增不减。
+
+### 3. 接入请求格式无法对接真实的 Alertmanager（2026-12-09）
+
+- **错误**：AI 设计的接入接口要求请求体外面包一层 `{source, source_format, payload}`。
+  真实的 Prometheus Alertmanager 只会把原始 webhook JSON 原样 POST 到配置的 URL，
+  不会包这一层，按原设计无法直接对接 Prometheus。
+- **发现方式**：Colin 提出先单独做通 Prometheus 流程、不和 generic 混在一起；
+  AI 在拆分实现步骤时意识到包装层与真实发送方不兼容。
+- **修正**：按格式分接口（`/alerts/alertmanager`、`/alerts/generic`），来源放在 URL 的
+  `source` 参数里，请求体保持发送方原样。Alertmanager 只需在 `webhook_configs` 里配置 URL。
+- **教训**：设计接口时要先确认真实发送方能发什么，而不是假设对方会配合我们的格式。
+
+### 4. 把流处理的"迟到上限"照搬到告警上（2026-12-09）
+
+- **错误**：AI 按流处理的思路，给告警设了"迟到上限"：`startsAt` 早于"现在 - 5 分钟"
+  就标记 `late`，并计划让关联窗口据此拒绝迟到的告警。
+- **发现方式**：AI 先注意到 Alertmanager 的批量延迟（`group_interval` 默认 5 分钟）会造成
+  大量误标；Colin 根据实际经验指出更根本的问题：现实中很多告警的 `startsAt` 在一小时以前，
+  并认为 resolved 告警不应该按迟到处理。
+- **根因**：Alertmanager 的告警是**状态**（"从 `startsAt` 起一直在 firing"），不是**事件**。
+  持续一小时的故障、重复发送、批量延迟、服务重启后首次收到，`startsAt` 都会很早，
+  但问题此刻仍然存在。按原设计，这些仍在发生的故障将无法与当前事件关联。
+- **修正**：去掉 `late` 标记，只保留 `clock_suspect`（时间戳在未来）；区分"问题开始的时间"
+  （`startsAt`，用于时间线和根因）与"我们知道的时间"（`received_at`，用于判断是否活跃）。
+  重写根目录 CLAUDE.md 第 10 条。
+
+### 5. SQLite 连接在错误的线程里创建（2026-12-10）
+
+- **错误**：AI 在 `create_app()` 里直接打开 SQLite 连接。接口都是 `async def`，会在事件循环
+  线程里执行，但调用 `create_app()` 的线程不一定是事件循环线程。SQLite 连接不能跨线程使用。
+- **发现方式**：提交前跑集成测试，7 个接口测试全部返回 500；用测试客户端复现，异常是
+  "SQLite objects created in a thread can only be used in that same thread"。
+  用 uvicorn 直接启动时两者碰巧都在主线程，**真实运行可能不会暴露这个问题**，是测试抓到的。
+- **修正**：改为在 FastAPI 的 lifespan 钩子里打开连接、存到 `app.state`；lifespan 与接口
+  运行在同一个事件循环线程。修正后集成测试全部通过，并用真实 uvicorn 验证。
+- **教训**：同一份代码在测试和生产里的线程模型可能不同；资源要在使用它的线程里创建。

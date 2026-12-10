@@ -1,0 +1,10 @@
+{
+  "event_id": "evt-20261209-000123",
+  "service": "payment-db",
+  "metric": "replication_lag_seconds",
+  "priority": "P2",
+  "state": "triggered",
+  "occurred_at": 1796810400,
+  "message": "replica lag 45s",
+  "tags": {"host": "db-replica-02", "region": "us-east"}
+}

@@ -72,6 +72,7 @@ src/alert_triage/
   incidents/     事件状态机、时间线、RCA 草稿
   notify/        路由模拟（级别 + 值班表）
   generators/    场景生成器：storm、flapping、slow-burn、cascade
+  storage/       repository 层：SQLite 连接、建表、所有 SQL（根目录第 11 条）
   api/, cli/     查询事件、手动 ack、跑场景
   clock.py       可注入时钟（见下文"时间"）
 tests/
@@ -84,10 +85,19 @@ docs/
 
 ## 核心设计规则（改动前先讨论）
 
-1. **指纹** = hash(service + metric + 规范化后的标签)。高基数标签（instance、pod、IP、
-   request id）不进指纹，只保留在告警明细里。指纹管归类，明细管定位。
-2. **幂等**：接入是 at-least-once。幂等键 = 指纹 + 来源事件 ID，用 UNIQUE 索引兜底。
-   重复投递只更新计数和最后出现时间。
+0. **内部告警模型** = Prometheus 单条告警结构（`status`、`labels`、`annotations`、
+   `startsAt`、`endsAt`）+ 接入元数据（`source`、`label_hash`、`received_at`、
+   `delivery_count`、`quality_flags`、`source_ref`）。元数据不放进 `labels`。`generic` 格式在接入时
+   转换成这个结构。
+1. **指纹**（关联用，回答"是不是同一类问题"）= hash(选定的 labels)。选哪些 labels 由服务端
+   规则文件按 scope 配置（`include_labels` / `exclude_labels`），团队可提需求调粗或调细；
+   默认规则去掉高基数标签（instance、pod、IP、request id），它们只保留在告警明细里。
+   指纹管归类，明细管定位。
+2. **幂等**（接入用，回答"是不是同一次投递"）：接入是 at-least-once。
+   幂等键 = `(source, label_hash, startsAt, status)`，其中 `label_hash` 由服务端对
+   **全部** labels（排序后）计算，不可配置，也不使用发送方提供的 ID 或 fingerprint。
+   用 UNIQUE 索引兜底。重复投递只更新 `delivery_count` 和最后收到时间，不交给下游。
+   `label_hash` 和关联指纹是两个东西，命名不能混用。
 3. **关联**：以规则为主（可解释、可测试），时间窗口为辅。滑动窗口；静默期满后关闭事件。
 4. **二级关联（级联）简化版是必做项，不是可选项**：用静态依赖图（如 gateway -> app -> db）
    把下游事件挂到上游父事件下，根因取组内最上游服务，父事件只 page 一次、子事件 owner
@@ -108,7 +118,11 @@ docs/
 8. **Flapping 阻尼**：N 分钟内触发 M 次才正式开事件；静默满 X 分钟才确认恢复。
 9. **背压**：风暴时按指纹聚合（进程内队列 + 每个指纹一个计数器）。重复告警只加计数，
    不逐条走完整关联。牺牲明细的实时性，保住接入可用性。
-10. **时间语义**：用事件时间，设迟到上限（如 5 分钟）；超限的告警打标记，不静默丢弃。
+10. **时间语义：告警是状态，不是事件。** 一条 firing 告警从 `startsAt` 起持续活跃，直到
+    收到 resolved；`startsAt` 是一小时前很正常（长时间故障、重复发送、批量延迟）。
+    关联判断"现在是否活跃"，基于处理时间（`received_at`）；`startsAt`/`endsAt` 只用于
+    时间线排序和根因判断。告警不设迟到上限，只对未来的时间戳标 `clock_suspect`。
+    （燃烧率的指标样本是真正的事件，是否需要迟到上限到 burnrate 模块再定。）
 11. **存储**：有意选 SQLite（零配置、可复现），开 WAL 模式。所有 SQL 都在 repository 层里，
     其他地方不写 SQL，换 Postgres 只动这一层。生产化路径（Postgres + 时间分区）作为局限
     写进文档，不实现。
@@ -119,8 +133,9 @@ docs/
 13. **规则**：每条关联/抑制规则都有 `id`、`version`、`priority` 和显式的 `scope`
     （默认只作用于单个 service；全局规则必须显式标记）。事件记录命中的规则 id + 版本。
     规则变更不改写已生成的事件。
-14. **人工操作优先**：手动 ack/拆分会给事件设 `manual_lock`；自动逻辑可以往被锁的事件
-    追加告警，但不能改变它的归属和状态。
+14. **人工操作优先**：手动 ack / 拆分 / 重开会给事件设 `manual_lock`；自动逻辑可以往
+    被锁的事件追加告警，但不能改变它的归属和状态。手动重开 = 事件从 `resolved` 回到
+    `open`，时间线记"手动重开"，不引入新状态。
 15. **自监控**：内部计数器（接入速率、队列深度、关联延迟、被抑制数、拒绝数）和
     `/health` 端点。
 16. **守恒不变量**：任意时刻，
@@ -138,7 +153,7 @@ docs/
 守恒不变量断言。
 
 **做简化版**：规范化（两种来源格式 + `clock_suspect`）、规则的 priority/version/scope
-字段（不做规则管理界面）、计数器 + `/health`、`manual_lock` + 拆分（不做合并）、
+字段（不做规则管理界面）、计数器 + `/health`、`manual_lock` + 拆分 + 手动重开（不做合并）、
 场景录制与回放（热更新只做"重新加载规则文件"）、二级关联（静态依赖图挂父子事件、
 根因取最上游、不做 re-root，见核心设计规则第 4 条）。
 
@@ -157,7 +172,7 @@ docs/
 
 - 一次只做一个小任务。写代码前先说清输入、输出和边界情况。不要一步写完整个模块。
 - 每段新逻辑都在同一次改动里带上测试。
-- 必须测试的边界：空窗口、单条告警、指纹冲突、样本为 0、窗口边界、迟到事件。
+- 必须测试的边界：空窗口、单条告警、指纹冲突、样本为 0、窗口边界、乱序到达、`startsAt` 很久以前的告警。
 - **复核点（硬性）**：每个增量完成、`pytest` 全绿后，先停下来向 Colin 汇报 diff 摘要
   （改了什么、为什么、测试结果），等 Colin 确认后再 commit。不要连续跑完多个增量才汇报。
   汇报时附上拟定的 commit message；Colin 可以修改，按 Colin 确认的版本提交。
