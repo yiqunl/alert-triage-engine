@@ -16,7 +16,8 @@
 - **Demo**：现场只实时演示 storm 和 cascade（发给真正在跑的服务，几秒见结果）；
   flapping 要 90 分钟，用进程内回放 + 打印报告。不做加速时钟。
 - **录制与回放**（G3）：场景可导出成 JSONL 文件再读回来回放；不录真实服务收到的流量。
-- **slow-burn 放到 burnrate 模块**：它的输入是指标样本，不是告警。
+- **slow-burn**：Colin 后来定下边界"本服务只接收告警"，燃烧率改在上游计算，
+  slow-burn 生成的是上游算好的燃烧率告警（根目录第 6 条）。
 
 ## 场景
 
@@ -27,6 +28,9 @@
 - `cascade`（G2）：依赖链 gateway -> checkout-api -> orders-db，generic 格式，gateway 两个节点；
   `root_first=True` 根因先到、`False` 最下游先到（变体名 `cascade-reversed`）。
   15 分钟后按同样的顺序恢复。没有随机成分。
+
+- `slow-burn`：上游的 `ErrorBudgetBurn` 告警，6h ticket 先到、40 分钟后 1h page、再先后恢复；
+  `slow-burn-cascade` 另有 orders-db 早 2 分钟出问题。没有随机成分。
 
 ## 增量
 
@@ -61,5 +65,7 @@
   缺标签、firing 带结束时间、乱序）报出行号
 - 时间压缩：所有时间同比缩短；speed <= 0 拒绝；压缩后时间戳不会在未来
 - 发送器：等待总时长 = 最后一步的偏移；第一个错误就停；命令行参数错误不出 traceback
+- slow-burn：两个窗口同一个事件；ticket 开 P3、page 到来时升到 P1；page 先恢复不关事件，
+  两个都恢复后静默满 5 分钟关闭；有根因时挂到 orders-db 下、根因等症状关闭后才关
 - cascade：根因先到 -> 一组、一层、根是 orders-db、父事件晚于子事件关闭；
   根因后到 -> 不换根、三个独立事件、下游记疑似根因、orders-db 记可能是谁的根因

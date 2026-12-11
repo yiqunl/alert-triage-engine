@@ -437,12 +437,13 @@ def test_reminder_only_for_locked_unresolved_recovered(svc, case):
 @pytest.mark.parametrize(("raw", "expected"), [
     ("P1", "P1"), ("p2", "P2"), (" P4 ", "P4"),
     ("critical", "P1"), ("HIGH", "P2"), ("warning", "P3"), ("info", "P4"),
+    ("page", "P1"), ("Ticket", "P3"),  # 上游燃烧率告警的两个级别
 ])
 def test_normalize_severity_recognized(raw, expected):
     assert m.normalize_severity(raw) == (expected, True)
 
 
-@pytest.mark.parametrize("raw", [None, "", "page", "error", "P5", "P0", "none"])
+@pytest.mark.parametrize("raw", [None, "", "urgent", "error", "P5", "P0", "none"])
 def test_normalize_severity_unknown_defaults_to_p3(raw):
     assert m.normalize_severity(raw) == ("P3", False)
 

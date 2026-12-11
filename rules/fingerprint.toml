@@ -16,12 +16,16 @@
 # 但不能让同一个问题分裂成很多事件。
 # 第 2 版去掉了 severity：同一个告警按阈值分成 warning / critical 两条（Prometheus 常见写法）
 # 是同一类问题，应当进同一个事件，级别高的让事件升级，而不是开两个事件。
+# 第 3 版去掉了 long、short：上游的燃烧率告警（ErrorBudgetBurn）按窗口分成几条，
+# 例如 6h 慢燃 ticket、1h 快燃 page，标签 long / short 是窗口长度。同一个 SLO 的不同窗口
+# 是同一个问题，和 severity 同理（根目录第 6 条）。
 [[rules]]
 id = "default"
-version = 2
+version = 3
 priority = 0
 scope = { global = true }
-exclude_labels = ["instance", "pod", "container", "host", "ip", "request_id", "trace_id", "severity"]
+exclude_labels = ["instance", "pod", "container", "host", "ip", "request_id", "trace_id", "severity",
+                  "long", "short"]
 
 # 团队规则示例（按地区区分 checkout-api 的告警，取消注释即可使用）：
 #

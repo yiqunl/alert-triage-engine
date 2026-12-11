@@ -54,9 +54,9 @@ def parse(*rules):
 def test_default_rules_file_is_valid():
     [rule] = load_rules(DEFAULT_RULES)
     assert rule.scope.is_global
-    assert rule.version == 2
+    assert rule.version == 3
     assert rule.exclude_labels == {
-        "instance", "pod", "container", "host", "ip", "request_id", "trace_id", "severity"
+        "instance", "pod", "container", "host", "ip", "request_id", "trace_id", "severity", "long", "short"
     }
     assert rule.include_labels is None
 

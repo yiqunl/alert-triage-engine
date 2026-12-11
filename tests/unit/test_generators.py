@@ -99,3 +99,15 @@ def test_cascade_services_are_in_the_shipped_dependency_graph():
     graph = load_graph("rules/dependencies.toml")
     assert "orders-db" in graph.upstream_of("gateway")
     assert "orders-db" in graph.upstream_of("checkout-api")
+
+
+def test_slow_burn_follows_the_upstream_alert_convention():
+    from alert_triage.generators.slow_burn import slow_burn
+    alerts = [a for s in slow_burn().steps for a in s.alerts]
+    assert {a.labels["alertname"] for a in alerts} == {"ErrorBudgetBurn"}
+    assert {(a.labels["long"], a.labels["short"], a.labels["severity"]) for a in alerts} == {
+        ("6h", "30m", "ticket"), ("1h", "5m", "page")}
+    # 每条 firing 都有对应的 resolved；有根因的变体多一对 orders-db
+    assert sum(a.status == "firing" for a in alerts) == sum(a.status == "resolved" for a in alerts) == 2
+    with_root = [a for s in slow_burn(with_root_cause=True).steps for a in s.alerts]
+    assert {a.labels["service"] for a in with_root} == {"checkout-api", "orders-db"}
