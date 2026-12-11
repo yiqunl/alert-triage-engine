@@ -5,6 +5,7 @@
 - 指纹规则文件取环境变量 ALERT_TRIAGE_RULES，默认 rules/fingerprint.toml。
 - 关联规则文件取环境变量 ALERT_TRIAGE_CORRELATE_RULES，默认 rules/correlate.toml。
 - 依赖图文件取环境变量 ALERT_TRIAGE_DEPENDENCIES，默认 rules/dependencies.toml。
+- 团队归属文件取环境变量 ALERT_TRIAGE_TEAMS，默认 rules/teams.toml。
 
 关联在后台循环里进行（correlate/runner.py），和接入在同一个事件循环线程、共用同一个连接。
 correlate_interval 是队列空闲时的轮询间隔（秒）；测试传 None 关掉后台循环，直接调用
@@ -24,6 +25,7 @@ from alert_triage.correlate.rules import RuleBook as CorrelateRuleBook
 from alert_triage.correlate.runner import CorrelationRunner
 from alert_triage.fingerprint.rules import RuleBook as FingerprintRuleBook
 from alert_triage.ingest.rate import IngestRate
+from alert_triage.notify.teams import RuleBook as TeamsRuleBook
 from alert_triage.ingest.routes import build_router as build_ingest_router
 from alert_triage.rule_routes import router as rule_router
 from alert_triage.rulebase import summarize
@@ -38,6 +40,7 @@ def create_app(
     rules_path: str | None = None,
     correlate_rules_path: str | None = None,
     dependencies_path: str | None = None,
+    teams_path: str | None = None,
     correlate_interval: float | None = 0.2,
 ) -> FastAPI:
     db_path = db_path or os.environ.get("ALERT_TRIAGE_DB", "alert_triage.db")
@@ -48,6 +51,7 @@ def create_app(
     dependencies_path = dependencies_path or os.environ.get(
         "ALERT_TRIAGE_DEPENDENCIES", "rules/dependencies.toml"
     )
+    teams_path = teams_path or os.environ.get("ALERT_TRIAGE_TEAMS", "rules/teams.toml")
     clock = clock or SystemClock()
     # 规则在这里加载而不是在 lifespan 里：文件不合法（含版本号违规）时立刻失败，
     # 服务不会带着坏规则启动。对照版本历史要读库，这里单独开一个连接，用完就关。
@@ -57,6 +61,7 @@ def create_app(
             "fingerprint": FingerprintRuleBook(rules_path, history, clock.now()),
             "correlate": CorrelateRuleBook(correlate_rules_path, history, clock.now()),
             "dependencies": DependencyRuleBook(dependencies_path, history, clock.now()),
+            "teams": TeamsRuleBook(teams_path, history, clock.now()),
         }
 
     # 连接必须在 lifespan 里创建：lifespan 和所有 async 接口运行在同一个事件循环线程，
@@ -116,6 +121,7 @@ def create_app(
             "fingerprint_rules": summarize(request.app.state.rulebooks["fingerprint"].rules),
             "correlate_rules": summarize(request.app.state.rulebooks["correlate"].rules),
             "dependency_graph": summarize(request.app.state.rulebooks["dependencies"].rules),
+            "teams": summarize(request.app.state.rulebooks["teams"].rules),
         }
 
     return app
