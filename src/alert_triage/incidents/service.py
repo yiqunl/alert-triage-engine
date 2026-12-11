@@ -193,6 +193,7 @@ class IncidentService:
 
     def manual_link(
         self, child: Incident, parent: Incident, *, in_graph: bool, graph_version: int, actor: str, now: datetime,
+        comment: str | None = None,
     ) -> Incident:
         """人工挂接：把一个组的根（child）挂到 parent 下，它的子事件一起移过去。
         用来确认"疑似更上游根因"——不做 re-root（根目录第 4 条）留下的那一步由人来做。
@@ -225,12 +226,12 @@ class IncidentService:
             linked = replace(child, parent_id=parent.id, manual_lock=True)
             self._repo.update(
                 linked,
-                TimelineEntry(at=now, kind=m.LINKED_TO_PARENT, actor=actor, detail={
+                TimelineEntry(at=now, kind=m.LINKED_TO_PARENT, actor=actor, detail=_noted({
                     "parent": parent.id, "root_service": parent.service, "manual": True,
-                    "in_dependency_graph": in_graph, "graph_version": graph_version}),
-                others=((parent.id, TimelineEntry(at=now, kind=m.CHILD_LINKED, actor=actor, detail={
+                    "in_dependency_graph": in_graph, "graph_version": graph_version}, comment)),
+                others=((parent.id, TimelineEntry(at=now, kind=m.CHILD_LINKED, actor=actor, detail=_noted({
                     "child": child.id, "service": child.service, "manual": True,
-                    "moved_children": [g.id for g in grandchildren]})),),
+                    "moved_children": [g.id for g in grandchildren]}, comment))),),
             )
         return linked
 
@@ -300,20 +301,22 @@ class IncidentService:
         return updated
 
     # ---------- 人工操作 ----------
+    # 每个人工操作都可以带一条操作人写的 comment，记在这次操作的时间线条目里（detail.comment）。
+    # 规范化（去空白、空的当没写、长度上限）在接入边界（api）做，这里收到的要么是 None，要么是有内容的文本。
 
-    def ack(self, incident: Incident, *, actor: str, now: datetime) -> Incident:
+    def ack(self, incident: Incident, *, actor: str, now: datetime, comment: str | None = None) -> Incident:
         updated = replace(_transition(incident, "ack"), acked_at=now, manual_lock=True)
-        self._repo.update(updated, TimelineEntry(at=now, kind=m.ACKED, actor=actor))
+        self._repo.update(updated, TimelineEntry(at=now, kind=m.ACKED, actor=actor, detail=_noted({}, comment)))
         return updated
 
-    def resolve(self, incident: Incident, *, actor: str, now: datetime) -> Incident:
+    def resolve(self, incident: Incident, *, actor: str, now: datetime, comment: str | None = None) -> Incident:
         updated = replace(_transition(incident, "resolved"), resolved_at=now)
-        self._repo.update(updated, TimelineEntry(at=now, kind=m.RESOLVED, actor=actor))
+        self._repo.update(updated, TimelineEntry(at=now, kind=m.RESOLVED, actor=actor, detail=_noted({}, comment)))
         return updated
 
     def split(
         self, incident: Incident, members: set[tuple[str, str]], alerts: AlertRepository, *,
-        actor: str, now: datetime,
+        actor: str, now: datetime, comment: str | None = None,
     ) -> Incident:
         """把一部分成员（来源 + label_hash）连同它们的告警移到一个新事件，返回新事件。
 
@@ -345,24 +348,26 @@ class IncidentService:
                 replace(incident, id=None, status="open", severity=severity, opened_at=now, manual_lock=True,
                         flapping=False, acked_at=None, resolved_at=None, recovered_at=None, recurrence_of=None),
                 TimelineEntry(at=now, kind=m.SPLIT_FROM, actor=actor,
-                              detail={"incident": incident.id, "members": len(members), "severity": severity}),
+                              detail=_noted({"incident": incident.id, "members": len(members), "severity": severity},
+                                            comment)),
             )
             moved = alerts.move_members(incident.id, new.id, members)
             original = replace(incident, manual_lock=True)
             self._repo.update(original, TimelineEntry(
                 at=now, kind=m.SPLIT, actor=actor,
-                detail={"incident": new.id, "members": len(members), "alerts": moved}))
+                detail=_noted({"incident": new.id, "members": len(members), "alerts": moved}, comment)))
             if alerts.active_members(new.id) == 0:
                 new = self.mark_recovered(new, now=now)
             if alerts.active_members(incident.id) == 0:
                 self.mark_recovered(original, now=now)
         return new
 
-    def manual_reopen(self, incident: Incident, *, actor: str, now: datetime) -> Incident:
+    def manual_reopen(self, incident: Incident, *, actor: str, now: datetime, comment: str | None = None) -> Incident:
         updated = replace(
             _transition(incident, "open"), resolved_at=None, recovered_at=None, manual_lock=True
         )
-        self._repo.update(updated, TimelineEntry(at=now, kind=m.MANUAL_REOPEN, actor=actor))
+        self._repo.update(updated, TimelineEntry(at=now, kind=m.MANUAL_REOPEN, actor=actor,
+                                                 detail=_noted({}, comment)))
         return updated
 
 
@@ -384,3 +389,8 @@ def _check_severity(severity: str) -> None:
 
 def _rank(severity: str) -> int:
     return m.SEVERITY_ORDER.index(severity)
+
+
+def _noted(detail: dict, comment: str | None) -> dict:
+    """人工操作的时间线细节：有 comment 就加上，没有就不加这个键（不写 "comment": null）。"""
+    return {**detail, "comment": comment} if comment else detail

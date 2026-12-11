@@ -1,7 +1,8 @@
 """事件的查询接口和人工操作接口。
 
 - 查询：列表、详情（时间线、成员、子事件、通知）、最近的通知。
-- 人工操作：ack、resolve、手动重开、拆分、人工挂接（根目录第 14 条：设 manual_lock，时间线记操作人）。
+- 人工操作：ack、resolve、手动重开、拆分、人工挂接（根目录第 14 条：设 manual_lock，时间线记操作人，
+  可选的 comment 记在同一条时间线里）。
 - RCA 草稿：Markdown，模板生成（incidents/rca.py）。
 
 演示用，没有鉴权：操作人取请求体里的 actor。生产环境必须加鉴权（README 已写明）。
@@ -12,7 +13,7 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from alert_triage.incidents import model as m
 from alert_triage.incidents.model import Incident
@@ -25,6 +26,16 @@ STATUSES = ("open", "ack", "resolved")
 
 class ManualAction(BaseModel):
     actor: str = Field(min_length=1, max_length=100)
+    # 操作人对这次操作的说明（为什么 ack、怎么修好的……），记进这次操作的时间线条目
+    comment: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("comment")
+    @classmethod
+    def _blank_is_none(cls, value: str | None) -> str | None:
+        """去掉首尾空白；只有空白的当作没写。"""
+        if value is None:
+            return None
+        return value.strip() or None
 
 
 class Member(BaseModel):
@@ -93,13 +104,13 @@ async def recent_notifications(request: Request, limit: int = 50):
     return {"notifications": [_notification(n) for n in request.app.state.notifications.recent(limit)]}
 
 
-def _manual(request: Request, incident_id: int, action: str, actor: str) -> dict:
+def _manual(request: Request, incident_id: int, action: str, body: ManualAction) -> dict:
     state = request.app.state
     incident = _get(request, incident_id)
     operation = {"ack": state.incident_service.ack, "resolve": state.incident_service.resolve,
                  "reopen": state.incident_service.manual_reopen}[action]
     try:
-        updated = operation(incident, actor=actor, now=state.clock.now())
+        updated = operation(incident, actor=body.actor, now=state.clock.now(), comment=body.comment)
     except m.InvalidTransition as error:
         # 409：请求本身没问题，但和事件当前的状态冲突（例如 ack 一个已关闭的事件）
         raise HTTPException(status_code=409, detail=str(error)) from None
@@ -108,17 +119,17 @@ def _manual(request: Request, incident_id: int, action: str, actor: str) -> dict
 
 @router.post("/incidents/{incident_id}/ack")
 async def ack(request: Request, incident_id: int, body: ManualAction):
-    return _manual(request, incident_id, "ack", body.actor)
+    return _manual(request, incident_id, "ack", body)
 
 
 @router.post("/incidents/{incident_id}/resolve")
 async def resolve(request: Request, incident_id: int, body: ManualAction):
-    return _manual(request, incident_id, "resolve", body.actor)
+    return _manual(request, incident_id, "resolve", body)
 
 
 @router.post("/incidents/{incident_id}/reopen")
 async def reopen(request: Request, incident_id: int, body: ManualAction):
-    return _manual(request, incident_id, "reopen", body.actor)
+    return _manual(request, incident_id, "reopen", body)
 
 
 @router.post("/incidents/{incident_id}/split")
@@ -128,7 +139,8 @@ async def split(request: Request, incident_id: int, body: SplitAction):
     incident = _get(request, incident_id)
     members = {(x.source, x.label_hash) for x in body.members}
     try:
-        new = state.incident_service.split(incident, members, state.repo, actor=body.actor, now=state.clock.now())
+        new = state.incident_service.split(incident, members, state.repo, actor=body.actor, now=state.clock.now(),
+                                           comment=body.comment)
     except m.InvalidTransition as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError as error:
@@ -146,7 +158,7 @@ async def link(request: Request, incident_id: int, body: LinkAction):
     try:
         linked = state.incident_service.manual_link(
             child, parent, in_graph=parent.service in graph.upstream_of(child.service),
-            graph_version=graph.version, actor=body.actor, now=state.clock.now())
+            graph_version=graph.version, actor=body.actor, now=state.clock.now(), comment=body.comment)
     except m.InvalidTransition as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError as error:

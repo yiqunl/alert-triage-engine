@@ -342,12 +342,17 @@ A *member* is one alert identity: one source and one full label set. The detail 
 each member's latest status and labels, so you can see which pods or hosts are behind an
 incident even though the fingerprint groups them together.
 
-Manual actions take the person's name in the body, and it is written to the timeline:
+Manual actions take the person's name in the body, and it is written to the timeline. Every
+manual action also takes an optional `comment` (up to 1000 characters) saying why, which is
+stored in the same timeline entry; for a split or a link it is recorded on both incidents:
 
 ```
 curl -X POST http://localhost:8000/incidents/1/ack \
-  -H 'Content-Type: application/json' -d '{"actor": "colin"}'
+  -H 'Content-Type: application/json' \
+  -d '{"actor": "colin", "comment": "replica lag, failing over to db-replica-02"}'
 ```
+
+A blank comment is treated as no comment. A refused action (`409`, `422`) records nothing.
 
 **Splitting.** When one incident turns out to be two problems (say, two of the database
 hosts fail for a different reason), move their members out:
@@ -498,7 +503,7 @@ Open http://localhost:8000/demo in a browser while the service runs. From there 
 - watch the incidents (children indented under their root), the conservation equation, the
   correlation queue, suppressions by reason and the notification feed, refreshed every second;
 - click an incident to see its timeline and members, and act on it as the name in
-  "Acting as": ack, resolve, reopen, show the RCA draft, link the group under another root
+  "Acting as", with an optional comment that appears in the timeline: ack, resolve, reopen, show the RCA draft, link the group under another root
   (the suspected upstream root is preselected), or tick members and split them out.
 
 A good live run: `cascade-reversed` gives three separate incidents with "may be the upstream

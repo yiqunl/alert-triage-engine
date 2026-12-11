@@ -23,7 +23,7 @@
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
   section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
   label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 2px; }
-  input, select { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  input, select, textarea { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
   button { padding: 6px 12px; border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 6px; font: inherit; cursor: pointer; }
   button.secondary { background: #fff; color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
@@ -66,6 +66,7 @@
   .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--muted); word-break: break-word; }
   pre.rca { white-space: pre-wrap; background: #f6f7f9; border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 12px; max-height: 480px; overflow-y: auto; }
   .hint { font-size: 12px; color: var(--muted); }
+  td.comment { font-style: italic; }
 </style>
 </head>
 <body>
@@ -125,6 +126,8 @@
     <section id="detail-section" hidden>
       <h2>Incident detail</h2>
       <div id="detail"></div>
+      <label for="comment">Comment (optional, saved with the next action you take below)</label>
+      <textarea id="comment" rows="2" maxlength="1000" placeholder="why you acked it, what fixed it…"></textarea>
       <div class="actions">
         <button id="act-ack">Ack</button>
         <button id="act-resolve">Resolve</button>
@@ -351,7 +354,7 @@ $("act-close").addEventListener("click", () => { selected = null; $("detail-sect
 function select(id) {
   if (selected !== id) {
     checkedMembers.clear(); chosenParent = null; lastMembersKey = ""; lastLinkKey = "";
-    $("rca").innerHTML = ""; $("action-result").textContent = "";
+    $("rca").innerHTML = ""; $("action-result").textContent = ""; $("comment").value = "";
   }
   selected = id;
   $("detail-section").hidden = false;
@@ -359,7 +362,7 @@ function select(id) {
 }
 
 function shortDetail(detail) {
-  return Object.entries(detail).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ");
+  return Object.entries(detail).filter(([k]) => k !== "comment").map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ");
 }
 
 function renderDetail(d) {
@@ -378,8 +381,9 @@ function renderDetail(d) {
   renderLinkBox(d);
   renderMembers(d);
   $("timeline").innerHTML = `<div class="subhead">Timeline</div>
-    <table class="detail-table"><tr><th>Time</th><th>Event</th><th>By</th><th>Detail</th></tr>
+    <table class="detail-table"><tr><th>Time</th><th>Event</th><th>By</th><th>Comment</th><th>Detail</th></tr>
     ${d.timeline.map((e) => `<tr><td>${clock(e.at)}</td><td>${esc(e.kind)}</td><td>${esc(e.actor)}</td>
+      <td class="comment">${esc(e.detail.comment ?? "")}</td>
       <td class="mono">${esc(shortDetail(e.detail))}</td></tr>`).join("")}</table>`;
 }
 
@@ -436,7 +440,10 @@ function renderMembers(d) {
 
 // 人工操作：409（和当前状态冲突）/ 422（请求不对）把服务端的原因原样显示出来
 async function act(path, body, done) {
+  const comment = $("comment").value.trim();
+  if (comment) body = {...body, comment};
   const result = await postJSON(path, body);
+  if (result.status === 200) $("comment").value = "";
   if (result.status === 200) {
     const created = result.body.split ? ` -> new ${result.body.split.display_id}` : "";
     $("action-result").innerHTML = `<span class="ok">${esc(done)} by ${esc(body.actor)}${esc(created)}</span>`;
