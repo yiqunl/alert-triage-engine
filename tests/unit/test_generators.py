@@ -4,6 +4,8 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from alert_triage.generators.scenario import Step, SyntheticAlert, render_body
+from alert_triage.generators.cascade import cascade
+from alert_triage.generators.flapping import flapping
 from alert_triage.generators.storm import storm
 
 START = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
@@ -65,3 +67,35 @@ def test_render_generic_uses_start_for_firing_and_end_for_resolved():
         ("triggered", 10), ("resolved", 15)]
     assert body[0]["priority"] == "P1"
     assert body[0]["tags"] == {"pod": "p1"}
+
+
+def test_flapping_rounds_are_new_failures_not_redeliveries():
+    scenario = flapping(period=timedelta(minutes=5), firing_for=timedelta(minutes=1),
+                        duration=timedelta(minutes=90))
+    firings = [a for s in scenario.steps for a in s.alerts if a.status == "firing"]
+    assert len(firings) == 18
+    assert len({a.starts for a in firings}) == 18  # 每一轮的 startsAt 都不同
+    assert {s.alerts[0].labels["instance"] for s in scenario.steps} == {"orders-db-0:9100"}
+
+
+def test_cascade_order_and_recovery():
+    root_first = [s.alerts[0].labels["service"] for s in cascade(root_first=True).steps
+                  if s.alerts[0].status == "firing"]
+    assert root_first == ["orders-db", "checkout-api", "gateway"]
+    reversed_ = cascade(root_first=False)
+    assert reversed_.name == "cascade-reversed"
+    assert [s.alerts[0].labels["service"] for s in reversed_.steps if s.alerts[0].status == "firing"] == [
+        "gateway", "checkout-api", "orders-db"]
+    # 每条 firing 都有对应的 resolved
+    for scenario in (cascade(True), reversed_):
+        alerts = [a for s in scenario.steps for a in s.alerts]
+        firing = {tuple(sorted(a.labels.items())) for a in alerts if a.status == "firing"}
+        resolved = {tuple(sorted(a.labels.items())) for a in alerts if a.status == "resolved"}
+        assert firing == resolved and len(firing) == 4
+
+
+def test_cascade_services_are_in_the_shipped_dependency_graph():
+    from alert_triage.correlate.dependencies import load_graph
+    graph = load_graph("rules/dependencies.toml")
+    assert "orders-db" in graph.upstream_of("gateway")
+    assert "orders-db" in graph.upstream_of("checkout-api")

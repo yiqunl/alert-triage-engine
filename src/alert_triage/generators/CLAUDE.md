@@ -22,7 +22,11 @@
 
 - `storm`（G1）：一个服务的 500 个 pod 在 90 秒内报同一个告警，Alertmanager 每组 100 条；
   每个 webhook 有 30% 概率 30 秒后被原样重发；20 分钟后全部恢复（resolved 也可能重发）。
-- `flapping`、`cascade`：G2。
+- `flapping`（G2）：orders-db 的一条告警每 5 分钟 firing、1 分钟后恢复，持续 90 分钟；
+  每一轮是新的故障（新的 startsAt），接入不去重，降噪靠 8c、8d。没有随机成分。
+- `cascade`（G2）：依赖链 gateway -> checkout-api -> orders-db，generic 格式，gateway 两个节点；
+  `root_first=True` 根因先到、`False` 最下游先到（变体名 `cascade-reversed`）。
+  15 分钟后按同样的顺序恢复。没有随机成分。
 
 ## 增量
 
@@ -44,3 +48,7 @@
 - 场景测试：中途（落库后、关联前）和结束时守恒都成立；结束时待定为 0
 - storm：只开 1 个事件；重复数 = 按幂等键独立算出的值；队列里最多 1 个指纹；
   最后一个 pod 恢复后静默满 5 分钟关闭
+- flapping：始终 1 个事件、不重开；第 3 次 firing 标记、只标记一次；标记满 60 分钟提醒一次；
+  最后一次恢复静默满 5 分钟关闭；倒数第 2 次 firing 移出窗口时取消标记（滞后）
+- cascade：根因先到 -> 一组、一层、根是 orders-db、父事件晚于子事件关闭；
+  根因后到 -> 不换根、三个独立事件、下游记疑似根因、orders-db 记可能是谁的根因

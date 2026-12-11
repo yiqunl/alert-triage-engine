@@ -1,7 +1,7 @@
 """场景测试的公共部分：起一个真实的应用（真实规则文件、临时库、假时钟），用 Replayer 回放场景。"""
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -37,11 +37,16 @@ class Harness:
         return rows
 
     def timeline(self, incident_id: int) -> list[str]:
+        return [kind for _, kind in self.timeline_at(incident_id)]
+
+    def timeline_at(self, incident_id: int) -> list[tuple[timedelta, str]]:
+        """时间线：(相对场景开始的时间, 类别)。"""
         conn = sqlite3.connect(self.db_path)
-        kinds = [r[0] for r in conn.execute(
-            "SELECT kind FROM incident_timeline WHERE incident_id = ? ORDER BY id", (incident_id,))]
+        rows = conn.execute(
+            "SELECT at, kind FROM incident_timeline WHERE incident_id = ? ORDER BY id", (incident_id,)
+        ).fetchall()
         conn.close()
-        return kinds
+        return [(datetime.fromisoformat(at) - START, kind) for at, kind in rows]
 
 
 @pytest.fixture

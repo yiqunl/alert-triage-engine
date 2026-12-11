@@ -298,5 +298,8 @@ checks the conservation equation in the middle of the scenario and at the end.
 | Scenario | What happens | Expected result |
 |---|---|---|
 | `storm` | 500 pods of one service fire the same alert within 90 seconds through Alertmanager; some webhooks are delivered twice; all pods recover after 20 minutes | One incident. Every redelivery counts as a duplicate. The incident closes 5 minutes after the last pod recovers. Nothing is pending at the end. |
+| `flapping` | One disk-latency alert fires every 5 minutes and recovers after 1 minute, for 90 minutes | One incident that is never closed or reopened while flapping. It is marked flapping on the third firing, gets exactly one "still flapping" reminder 60 minutes later, closes 5 minutes after the last recovery, and the mark clears one window later. |
+| `cascade` | `orders-db` fails, then `checkout-api` and two `gateway` nodes follow within a minute, through the generic format; all recover after 15 minutes | One group rooted at `orders-db`, with both dependents linked directly under it. The root closes only after its children. |
+| `cascade-reversed` | The same failure, but `gateway` reports first and `orders-db` last | No re-rooting: three separate incidents. The earlier downstream incidents note a suspected upstream root, and `orders-db` notes which incidents it may be the root of. |
 
-_Coming soon: flapping and cascade. The slow-burn scenario comes with the burn-rate module._
+The slow-burn scenario comes with the burn-rate module.
