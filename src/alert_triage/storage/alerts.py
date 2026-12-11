@@ -298,6 +298,22 @@ class AlertRepository:
         ).fetchone()
         return row[0]
 
+    def members(self, incident_id: int) -> list[dict]:
+        """事件的成员（同一来源 + 同一 label_hash）：最近一条告警的状态和 labels、告警条数。
+        查询接口展示用，也是拆分时选成员的依据。走 alerts_by_incident 部分索引。"""
+        rows = self._conn.execute(
+            """
+            SELECT a.source, a.label_hash, a.status, a.labels, m.alerts
+              FROM (SELECT source, label_hash, MAX(id) AS last_id, COUNT(*) AS alerts
+                      FROM alerts WHERE incident_id = ? GROUP BY source, label_hash) AS m
+              JOIN alerts AS a ON a.id = m.last_id
+             ORDER BY a.source, a.label_hash
+            """,
+            (incident_id,),
+        ).fetchall()
+        return [{"source": r["source"], "label_hash": r["label_hash"], "status": r["status"],
+                 "labels": json.loads(r["labels"]), "alerts": r["alerts"]} for r in rows]
+
     def get(
         self, source: str, label_hash: str, starts_at: datetime, status: str
     ) -> StoredAlert | None:

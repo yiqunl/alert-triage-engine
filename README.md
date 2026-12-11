@@ -288,6 +288,33 @@ P1–P4, critical/high/warning/info, or page/ticket (P1/P3, used by burn-rate al
 and the original value is noted in the timeline. Severity only goes up. Incidents and their timelines are stored in the same SQLite
 database as the alerts.
 
+## Querying and operating incidents
+
+| Endpoint | What it does |
+|---|---|
+| `GET /incidents?status=&service=&limit=` | Incidents, newest first (default 100, at most 1000) |
+| `GET /incidents/{id}` | One incident with its timeline, members, children and notifications |
+| `POST /incidents/{id}/ack` | Acknowledge (locks the incident, see above) |
+| `POST /incidents/{id}/resolve` | Resolve by hand |
+| `POST /incidents/{id}/reopen` | Reopen a resolved incident by hand (locks it) |
+
+A *member* is one alert identity: one source and one full label set. The detail view lists
+each member's latest status and labels, so you can see which pods or hosts are behind an
+incident even though the fingerprint groups them together.
+
+Manual actions take the person's name in the body, and it is written to the timeline:
+
+```
+curl -X POST http://localhost:8000/incidents/1/ack \
+  -H 'Content-Type: application/json' -d '{"actor": "colin"}'
+```
+
+Errors: an unknown incident is `404`; a state change that is not allowed (for example
+acking a resolved incident) is `409` and changes nothing; a bad body or query is `422`.
+
+These endpoints have no authentication. They are meant for local demos; a real deployment
+must put them behind authentication, like the rule reload endpoints.
+
 ## Notifications
 
 Notification routing is simulated: decisions are recorded, nothing is sent to a real pager.

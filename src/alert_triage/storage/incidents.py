@@ -143,6 +143,23 @@ class IncidentRepository:
         rows = self._conn.execute("SELECT * FROM incidents WHERE flapping = 1 ORDER BY id")
         return [_to_incident(row) for row in rows]
 
+    def search(self, status: str | None = None, service: str | None = None, limit: int = 100) -> list[Incident]:
+        """查询接口的事件列表：按开出先后倒序，可按状态、服务过滤。"""
+        conditions, params = [], []
+        if status is not None:
+            conditions.append("status = ?")
+            params.append(status)
+        if service is not None:
+            conditions.append("service = ?")
+            params.append(service)
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        rows = self._conn.execute(f"SELECT * FROM incidents {where} ORDER BY id DESC LIMIT ?", (*params, limit))
+        return [_to_incident(row) for row in rows]
+
+    def children(self, parent_id: int) -> list[Incident]:
+        rows = self._conn.execute("SELECT * FROM incidents WHERE parent_id = ? ORDER BY id", (parent_id,))
+        return [_to_incident(row) for row in rows]
+
     def all(self) -> list[Incident]:
         """全部事件，按开出的先后（场景报告用；数据量大时应分页，api 模块再加）。"""
         rows = self._conn.execute("SELECT * FROM incidents ORDER BY id")

@@ -1,0 +1,96 @@
+"""事件的查询接口和人工操作接口。
+
+- 查询：列表、详情（时间线、成员、子事件、通知）。
+- 人工操作：ack、resolve、手动重开（根目录第 14 条：设 manual_lock，时间线记操作人）。
+  拆分、人工挂接、RCA 草稿在后续增量里加。
+
+演示用，没有鉴权：操作人取请求体里的 actor。生产环境必须加鉴权（README 已写明）。
+和接入、关联在同一个事件循环线程、共用同一个连接：接口是 async 的，同步执行，不会和关联交错。
+"""
+
+from dataclasses import asdict
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from alert_triage.incidents import model as m
+from alert_triage.incidents.model import Incident
+
+router = APIRouter()
+STATUSES = ("open", "ack", "resolved")
+
+
+class ManualAction(BaseModel):
+    actor: str = Field(min_length=1, max_length=100)
+
+
+def _incident(incident: Incident) -> dict:
+    data = asdict(incident)
+    for key, value in data.items():
+        if hasattr(value, "isoformat"):
+            data[key] = value.isoformat()
+    return {"display_id": incident.display_id, **data}
+
+
+def _get(request: Request, incident_id: int) -> Incident:
+    incident = request.app.state.incidents.get(incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail=f"INC-{incident_id} not found")
+    return incident
+
+
+@router.get("/incidents")
+async def list_incidents(request: Request, status: str | None = None, service: str | None = None,
+                         limit: int = 100):
+    if status is not None and status not in STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {STATUSES}")
+    if not 1 <= limit <= 1000:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 1000")
+    incidents = request.app.state.incidents.search(status=status, service=service, limit=limit)
+    return {"incidents": [_incident(i) for i in incidents]}
+
+
+@router.get("/incidents/{incident_id}")
+async def incident_detail(request: Request, incident_id: int):
+    state = request.app.state
+    incident = _get(request, incident_id)
+    return {
+        "incident": _incident(incident),
+        "timeline": [{"at": e.at.isoformat(), "kind": e.kind, "actor": e.actor, "detail": e.detail}
+                     for e in state.incidents.timeline(incident_id)],
+        "members": state.repo.members(incident_id),
+        "children": [c.display_id for c in state.incidents.children(incident_id)],
+        "notifications": [
+            {"at": n.at.isoformat(), "kind": n.kind, "outcome": n.outcome, "level": n.level,
+             "teams": list(n.teams), "message": n.message, "suppress_reason": n.suppress_reason}
+            for n in state.notifications.for_incident(incident_id)
+        ],
+    }
+
+
+def _manual(request: Request, incident_id: int, action: str, actor: str) -> dict:
+    state = request.app.state
+    incident = _get(request, incident_id)
+    operation = {"ack": state.incident_service.ack, "resolve": state.incident_service.resolve,
+                 "reopen": state.incident_service.manual_reopen}[action]
+    try:
+        updated = operation(incident, actor=actor, now=state.clock.now())
+    except m.InvalidTransition as error:
+        # 409：请求本身没问题，但和事件当前的状态冲突（例如 ack 一个已关闭的事件）
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    return {"incident": _incident(updated)}
+
+
+@router.post("/incidents/{incident_id}/ack")
+async def ack(request: Request, incident_id: int, body: ManualAction):
+    return _manual(request, incident_id, "ack", body.actor)
+
+
+@router.post("/incidents/{incident_id}/resolve")
+async def resolve(request: Request, incident_id: int, body: ManualAction):
+    return _manual(request, incident_id, "resolve", body.actor)
+
+
+@router.post("/incidents/{incident_id}/reopen")
+async def reopen(request: Request, incident_id: int, body: ManualAction):
+    return _manual(request, incident_id, "reopen", body.actor)
