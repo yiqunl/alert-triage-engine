@@ -85,6 +85,11 @@
       <h2>Scenarios</h2>
       <label for="speed">Speed (scenario time compressed N times; the service's own windows are not)</label>
       <input id="speed" type="number" min="1" max="100" value="20">
+      <p class="hint" id="reuse-hint">All scenarios run against one system (orders-db, checkout-api, gateway…).
+        An alert that matches an open incident joins it, and one that matches an incident resolved within the
+        reopen window (30 minutes by default) reopens it, so running scenarios one after another reuses earlier
+        incidents instead of opening new ones. To start clean, use Reset demo data
+        (or <code>docker compose down -v</code> when it is off).</p>
       <div id="scenarios"><p class="empty">loading…</p></div>
       <p class="hint">Flapping suppression is not offered here because the scenario takes 90 minutes:
         run <code>python -m alert_triage.generators report flapping</code> to see its timeline.</p>
@@ -93,6 +98,7 @@
         <button class="danger" id="reset" hidden>Reset demo data</button>
       </div>
       <div class="progress" id="progress"></div>
+      <div class="hint" id="reuse-note"></div>
     </section>
 
     <section>
@@ -222,6 +228,12 @@ async function runScenario(name) {
     return;
   }
   const plan = await response.json();
+  // 库里已经有事件：提醒这次的告警可能归入或重开它们（根目录第 7 条），而不是开出新事件
+  const existing = (await getJSON("/incidents?limit=1")).incidents.length > 0;
+  $("reuse-note").textContent = existing
+    ? "Incidents from an earlier run are still here: alerts that match them will join or reopen them "
+      + "instead of opening new ones." + ($("reset").hidden ? "" : " Reset demo data starts clean.")
+    : "";
   const total = plan.steps.length;
   const last = plan.steps[total - 1].at_seconds;
   const counts = {};
@@ -265,6 +277,7 @@ $("reset").addEventListener("click", async () => {
   }
   selected = null;
   $("detail-section").hidden = true;
+  $("reuse-note").textContent = "";
   const total = Object.values(result.body.deleted).reduce((a, b) => a + b, 0);
   $("progress").textContent = `demo data reset by ${result.body.reset_by} (${total} rows deleted)`;
   refresh();

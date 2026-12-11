@@ -126,3 +126,11 @@ def test_group_column_covers_children_roots_and_standalone_incidents(client):
     page = client.get("/demo").text
     for text in ("child of INC-", "root of ${n}", '"standalone"'):
         assert text in page
+
+
+def test_page_explains_that_scenarios_reuse_earlier_incidents(client):
+    """场景共用一套服务名：接连运行会归入或重开之前的事件（根目录第 7 条），页面要说清楚、指向 reset。"""
+    page = client.get("/demo").text
+    assert 'id="reuse-hint"' in page and "reopen window" in page and "Reset demo data" in page
+    # 点 Run 时库里已有事件就再提醒一次
+    assert 'id="reuse-note"' in page and '"/incidents?limit=1"' in page
