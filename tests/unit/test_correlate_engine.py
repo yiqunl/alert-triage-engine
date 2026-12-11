@@ -125,7 +125,7 @@ def test_storm_on_one_fingerprint_is_one_queue_entry_and_one_incident(engine, co
     assert {r["outcome"] for r in rows(conn)} == {"attached"}
     # 批量归入只记一条时间线
     assert timeline(conn, 1) == [
-        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 2], "correlate_rule": ["default", 4]}),
+        (m.OPENED, {"severity": "P2", "fingerprint_rule": ["default", 3], "correlate_rule": ["default", 4]}),
         (m.ALERTS_ATTACHED, {"count": 1000, "members": 1000}),
     ]
     assert assert_conserved(conn)["pending"] == 0
@@ -167,7 +167,7 @@ def test_single_firing_opens_an_incident_immediately(engine, conn, clock):
     assert rows(conn)[0]["incident_id"] == incident["id"]
 
 
-@pytest.mark.parametrize(("raw", "recorded"), [("page", "page"), (None, e.MISSING)])
+@pytest.mark.parametrize(("raw", "recorded"), [("urgent", "urgent"), (None, e.MISSING)])
 def test_unknown_or_missing_severity_opens_as_p3_and_notes_the_raw_value(engine, conn, clock, raw, recorded):
     ingest(conn, engine, make_alert(clock, severity=raw))
     engine.drain()

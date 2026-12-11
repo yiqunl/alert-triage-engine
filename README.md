@@ -3,9 +3,12 @@
 An alert noise-reduction and incident-correlation engine for SRE on-call.
 
 It ingests a synthetic alert stream, deduplicates alerts by fingerprint,
-correlates them in sliding time windows, evaluates SLO burn rates, groups
-alerts into incidents with a timeline and an RCA draft, and simulates
-notification routing.
+correlates them in sliding time windows, groups alerts into incidents with a
+timeline and an RCA draft, and simulates notification routing.
+
+The service receives alerts only, never metrics or health signals. Anything computed
+from metrics, such as SLO burn rates, is computed upstream (for example in Prometheus)
+and arrives here as an alert. See [SLO burn rates](#slo-burn-rates).
 
 > Status: work in progress. Sections below are filled in as modules land.
 
@@ -132,7 +135,8 @@ Which labels are selected is set in [`rules/fingerprint.toml`](rules/fingerprint
 (`instance`, `pod`, `container`, `host`, `ip`, `request_id`, `trace_id`), so the same
 problem on many pods becomes one incident while each alert keeps its full labels. It also
 drops `severity`: a warning and a critical version of the same alert are one problem, and
-the more severe alert raises the incident's severity.
+the more severe alert raises the incident's severity. For the same reason it drops `long` and
+`short`, the window labels of upstream burn-rate alerts (see [SLO burn rates](#slo-burn-rates)).
 
 A team that finds its alerts too fragmented, or too coarse, asks for a rule:
 
@@ -280,9 +284,25 @@ confirmed it and may have written up its root cause; a recurrence deserves its o
 incident.
 
 Incident severity is P1–P4 (P1 is the most severe). An alert's `severity` label may be
-P1–P4 or critical/high/warning/info; anything else, or a missing label, is treated as P3
+P1–P4, critical/high/warning/info, or page/ticket (P1/P3, used by burn-rate alerts); anything else, or a missing label, is treated as P3
 and the original value is noted in the timeline. Severity only goes up. Incidents and their timelines are stored in the same SQLite
 database as the alerts.
+
+## SLO burn rates
+
+Burn rates are computed upstream, next to the metrics, and arrive as alerts. This service
+does not ingest request counts. The reasons, the multi-window rules and an example
+Prometheus rule file are in [docs/slo-burn-rate.md](docs/slo-burn-rate.md).
+
+Burn-rate alerts follow the Pyrra convention: `alertname="ErrorBudgetBurn"` with labels
+`service`, `slo`, `long` and `short` (the windows) and `severity` (`page` or `ticket`).
+This service then:
+
+- puts every window of one SLO into one incident, because the default fingerprint rule
+  ignores `long` and `short`;
+- maps `page` to P1 and `ticket` to P3, so a slow burn opens a P3 incident and a fast burn
+  escalates it to P1;
+- links the incident under a cascade root cause, like any other alert from that service.
 
 ## Scenarios
 
@@ -302,7 +322,8 @@ checks the conservation equation in the middle of the scenario and at the end.
 | `cascade` | `orders-db` fails, then `checkout-api` and two `gateway` nodes follow within a minute, through the generic format; all recover after 15 minutes | One group rooted at `orders-db`, with both dependents linked directly under it. The root closes only after its children. |
 | `cascade-reversed` | The same failure, but `gateway` reports first and `orders-db` last | No re-rooting: three separate incidents. The earlier downstream incidents note a suspected upstream root, and `orders-db` notes which incidents it may be the root of. |
 
-The slow-burn scenario comes with the burn-rate module.
+| `slow-burn` | Upstream burn-rate alerts for one SLO: the 6h window fires a ticket, 40 minutes later the 1h window fires a page, then both recover | One incident, opened at P3 and escalated to P1 when the page arrives. It closes 5 minutes after both windows recover. |
+| `slow-burn-cascade` | The same, but `orders-db` failed 2 minutes earlier | The burn-rate incident is a user-facing symptom and is linked under the `orders-db` root cause. |
 
 ### Running scenarios yourself
 

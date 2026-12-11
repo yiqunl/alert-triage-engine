@@ -18,7 +18,9 @@ ALLOWED_TRANSITIONS: set[tuple[str, str]] = {
 SEVERITY_ORDER = ("P4", "P3", "P2", "P1")
 
 # 告警 labels 里的 severity 来源各异：P1–P4 原样保留，Prometheus 常见的四个词按此转换。
-_SEVERITY_ALIASES = {"critical": "P1", "high": "P2", "warning": "P3", "info": "P4"}
+# page / ticket 是上游燃烧率告警（SRE Workbook 的写法）的两个级别：要人立刻处理 / 工作时间处理。
+_SEVERITY_ALIASES = {"critical": "P1", "high": "P2", "warning": "P3", "info": "P4",
+                     "page": "P1", "ticket": "P3"}
 
 # 缺失或不认识的值按 P3：宁可多提醒，不把真故障降成最低级（根目录第 5 条）。
 DEFAULT_SEVERITY = "P3"

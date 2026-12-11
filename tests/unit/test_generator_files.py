@@ -9,12 +9,14 @@ from alert_triage.generators.cascade import cascade
 from alert_triage.generators.files import ScenarioFileError, dump, load, scaled
 from alert_triage.generators.flapping import flapping
 from alert_triage.generators.sender import SendError, send
+from alert_triage.generators.slow_burn import slow_burn
 from alert_triage.generators.storm import storm
 
 START = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
 
 
-@pytest.mark.parametrize("scenario", [storm(), flapping(), cascade(True), cascade(False)],
+@pytest.mark.parametrize("scenario", [storm(), flapping(), cascade(True), cascade(False),
+                                      slow_burn(), slow_burn(True)],
                          ids=lambda s: s.name)
 def test_export_then_load_is_lossless(tmp_path, scenario):
     path = tmp_path / "s.jsonl"

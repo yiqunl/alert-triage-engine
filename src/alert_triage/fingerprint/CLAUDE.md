@@ -14,9 +14,11 @@ correlate 聚合。指纹管归类，明细管定位（根目录第 1 条）。�
   `{ service = "x", alertname = "y" }`（同一服务按告警名细分）。
 - **选规则**：在 scope 匹配的规则里，统一取 `priority` 最大的一条，不区分层级。
   全局规则的 priority 必须低于所有服务规则（加载时校验），所以它只做兜底。
-- **默认规则**（全局，第 2 版）去掉高基数标签：`instance`、`pod`、`container`、`host`、`ip`、
+- **默认规则**（全局，第 3 版）去掉高基数标签：`instance`、`pod`、`container`、`host`、`ip`、
   `request_id`、`trace_id`，以及 `severity`（同一告警按阈值分 warning / critical 两条，
-  是同一类问题，进同一个事件、由更严重的升级，Colin 的决定）。服务需要时可以在自己的规则里
+  是同一类问题，进同一个事件、由更严重的升级，Colin 的决定），以及 `long`、`short`
+  （上游燃烧率告警 `ErrorBudgetBurn` 的窗口标签，同一 SLO 的不同窗口是同一个问题，
+  根目录第 6 条，见 `docs/slo-burn-rate.md`）。服务需要时可以在自己的规则里
   用 include 加回来。
 - **算指纹**：`fingerprint(alert, rules) -> FingerprintResult(fingerprint, rule_id, rule_version)`。
   选中的 labels 按 key 排序后做 SHA-256；`service` 和 `alertname` 无论规则怎么写都参与，
@@ -46,6 +48,7 @@ correlate 聚合。指纹管归类，明细管定位（根目录第 1 条）。�
 ## 必测边界
 
 - 同一服务多个 pod / host 的同名告警 -> 同一个指纹
+- 同一 SLO 不同窗口的 `ErrorBudgetBurn` -> 同一个指纹、不同 `label_hash`；不同 SLO -> 不同指纹
 - 不同服务、相同 alertname -> 不同指纹，即使规则排除了 `service`
 - labels 顺序不同 -> 同一个指纹；include 的标签告警里没有 -> 当作不存在，不报错
 - 服务 + alertname 规则、服务规则、全局规则同时匹配 -> 取 priority 最大的

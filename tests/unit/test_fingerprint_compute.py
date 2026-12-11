@@ -86,7 +86,7 @@ def test_label_order_does_not_matter():
 
 def test_result_carries_rule_id_and_version():
     result = fingerprint(make_alert(), DEFAULT_RULES)
-    assert result == FingerprintResult(fingerprint=result.fingerprint, rule_id="default", rule_version=2)
+    assert result == FingerprintResult(fingerprint=result.fingerprint, rule_id="default", rule_version=3)
     assert len(result.fingerprint) == 64
 
 
@@ -192,3 +192,16 @@ def test_version_bump_alone_keeps_fingerprint():
     v2 = rules({**rule("r", 10, {"service": "checkout-api"}, include_labels=["region"]), "version": 2})
     assert fp(alert, v1) == fp(alert, v2)
     assert fingerprint(alert, v2).rule_version == 2
+
+
+def test_burn_rate_windows_of_one_slo_share_a_fingerprint():
+    """上游的燃烧率告警按窗口分条（根目录第 6 条）：同一个 SLO 的不同窗口是同一个问题。"""
+    slow = make_alert(alertname="ErrorBudgetBurn", slo="checkout-availability",
+                      long="6h", short="30m", severity="ticket")
+    fast = make_alert(alertname="ErrorBudgetBurn", slo="checkout-availability",
+                      long="1h", short="5m", severity="page")
+    other_slo = make_alert(alertname="ErrorBudgetBurn", slo="checkout-latency",
+                           long="1h", short="5m", severity="page")
+    assert fingerprint(slow, DEFAULT_RULES).fingerprint == fingerprint(fast, DEFAULT_RULES).fingerprint
+    assert slow.label_hash != fast.label_hash  # 仍是两个成员，各自 firing / resolved
+    assert fingerprint(other_slo, DEFAULT_RULES).fingerprint != fingerprint(fast, DEFAULT_RULES).fingerprint
