@@ -1,6 +1,6 @@
 """事件的查询接口和人工操作接口。
 
-- 查询：列表、详情（时间线、成员、子事件、通知）。
+- 查询：列表、详情（时间线、成员、子事件、通知）、最近的通知。
 - 人工操作：ack、resolve、手动重开、拆分、人工挂接（根目录第 14 条：设 manual_lock，时间线记操作人）。
 - RCA 草稿：Markdown，模板生成（incidents/rca.py）。
 
@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from alert_triage.incidents import model as m
 from alert_triage.incidents.model import Incident
 from alert_triage.incidents.rca import RcaInput, draft
+from alert_triage.storage.notifications import NotificationRecord
 
 router = APIRouter()
 STATUSES = ("open", "ack", "resolved")
@@ -75,12 +76,21 @@ async def incident_detail(request: Request, incident_id: int):
                      for e in state.incidents.timeline(incident_id)],
         "members": state.repo.members(incident_id),
         "children": [c.display_id for c in state.incidents.children(incident_id)],
-        "notifications": [
-            {"at": n.at.isoformat(), "kind": n.kind, "outcome": n.outcome, "level": n.level,
-             "teams": list(n.teams), "message": n.message, "suppress_reason": n.suppress_reason}
-            for n in state.notifications.for_incident(incident_id)
-        ],
+        "notifications": [_notification(n) for n in state.notifications.for_incident(incident_id)],
     }
+
+
+def _notification(n: NotificationRecord) -> dict:
+    return {"incident": f"INC-{n.incident_id}", "at": n.at.isoformat(), "kind": n.kind, "outcome": n.outcome,
+            "level": n.level, "teams": list(n.teams), "message": n.message, "suppress_reason": n.suppress_reason}
+
+
+@router.get("/notifications")
+async def recent_notifications(request: Request, limit: int = 50):
+    """最近的通知决定（发出和抑制），新的在前。"""
+    if not 1 <= limit <= 1000:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 1000")
+    return {"notifications": [_notification(n) for n in request.app.state.notifications.recent(limit)]}
 
 
 def _manual(request: Request, incident_id: int, action: str, actor: str) -> dict:

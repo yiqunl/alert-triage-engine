@@ -37,7 +37,7 @@
 - G1：模型、进程内回放、storm 生成器 + 场景测试
 - G2：flapping、cascade 生成器 + 场景测试
 - G3：JSONL 导出 / 读取（`files.py`）、发给真实服务的发送器（`sender.py`）、
-  进程内报告（`report.py`）、命令行（`__main__.py`：list / export / send / report）。
+  进程内报告（`report.py`）、命令行（`__main__.py`：list / export / send / report）。内置场景的注册表在 `catalog.py`，命令行和演示页面共用。
   Colin 采纳的四条：
   - `report` 需要的 httpx 仍是开发依赖，没装时报清楚的错误，不新增运行依赖；
   - `send --speed N` 把场景时间整体压缩 N 倍（间隔和时间戳一起），服务的窗口不压缩；

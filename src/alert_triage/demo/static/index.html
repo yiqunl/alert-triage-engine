@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AlertTriage demo</title>
+<!--
+  演示页面（demo/CLAUDE.md）。没有业务逻辑：只调服务的现有接口、展示结果。
+  不从 CDN 加载任何东西，断网也能用。页面文字是对外输出，用英文。
+-->
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #677085; --line: #e2e5ea;
+    --accent: #2f6fde; --p1: #c62828; --p2: #e65100; --p3: #b28704; --p4: #607d8b;
+    --ok: #2e7d32; --bad: #c62828;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; }
+  header .status { color: var(--muted); }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 16px; padding: 16px 20px; align-items: start; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 2px; }
+  input, select { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  button { padding: 6px 12px; border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 6px; font: inherit; cursor: pointer; }
+  button.secondary { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .scenario { border-top: 1px solid var(--line); padding: 8px 0; }
+  .scenario:first-of-type { border-top: 0; }
+  .scenario b { display: block; }
+  .scenario p { margin: 2px 0 6px; color: var(--muted); font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .progress { font-size: 12px; color: var(--muted); margin-top: 8px; min-height: 18px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.child { padding-left: 24px; }
+  .sev { font-weight: 700; }
+  .sev.P1 { color: var(--p1); } .sev.P2 { color: var(--p2); } .sev.P3 { color: var(--p3); } .sev.P4 { color: var(--p4); }
+  .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 10px; background: #eef1f6; color: var(--muted); margin-left: 4px; }
+  .status-open { color: var(--p1); } .status-ack { color: var(--p2); } .status-resolved { color: var(--ok); }
+  .equation { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .balanced { color: var(--ok); font-weight: 700; } .unbalanced { color: var(--bad); font-weight: 700; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .kv { display: flex; justify-content: space-between; border-bottom: 1px dashed var(--line); padding: 2px 0; }
+  .empty { color: var(--muted); font-style: italic; }
+  .feed { max-height: 320px; overflow-y: auto; }
+  .feed div { padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .feed .time { color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-size: 12px; margin-right: 6px; }
+  .level { font-weight: 700; text-transform: uppercase; font-size: 11px; margin-right: 4px; }
+  .level.page { color: var(--p1); } .level.ticket { color: var(--p2); } .level.info { color: var(--p4); }
+  .suppressed { color: var(--muted); }
+  .error { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>AlertTriage</h1>
+  <span class="status" id="status">connecting…</span>
+</header>
+
+<main>
+  <div>
+    <section>
+      <h2>Scenarios</h2>
+      <label for="speed">Speed (scenario time compressed N times; the service's own windows are not)</label>
+      <input id="speed" type="number" min="1" max="100" value="20">
+      <div id="scenarios"><p class="empty">loading…</p></div>
+      <div class="row" style="margin-top:8px">
+        <button class="secondary" id="stop" disabled>Stop sending</button>
+      </div>
+      <div class="progress" id="progress"></div>
+    </section>
+
+    <section>
+      <h2>Send one alert</h2>
+      <form id="manual">
+        <label for="m-service">Service</label>
+        <input id="m-service" value="orders-db" required>
+        <label for="m-metric">Alert name</label>
+        <input id="m-metric" value="ReplicationLagHigh" required>
+        <div class="row">
+          <div>
+            <label for="m-priority">Priority</label>
+            <select id="m-priority"><option>P1</option><option selected>P2</option><option>P3</option><option>P4</option></select>
+          </div>
+          <div>
+            <label for="m-state">State</label>
+            <select id="m-state"><option value="triggered">firing</option><option value="resolved">resolved</option></select>
+          </div>
+        </div>
+        <label for="m-host">Host (a different host is a different member)</label>
+        <input id="m-host" value="db-primary-01">
+        <label for="m-message">Message</label>
+        <input id="m-message" value="sent from the demo page">
+        <div style="margin-top:10px"><button type="submit">Send</button></div>
+        <div class="progress" id="manual-result"></div>
+      </form>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <h2>Incidents</h2>
+      <div id="incidents"><p class="empty">no incidents yet</p></div>
+    </section>
+
+    <section>
+      <h2>Conservation (no alert disappears)</h2>
+      <div class="equation" id="conservation">…</div>
+    </section>
+
+    <div class="grid2">
+      <section>
+        <h2>Engine</h2>
+        <div id="engine"></div>
+      </section>
+      <section>
+        <h2>Suppressed, by reason</h2>
+        <div id="suppressed"></div>
+      </section>
+    </div>
+
+    <section>
+      <h2>Notifications</h2>
+      <div class="feed" id="notifications"><p class="empty">none yet</p></div>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+// 所有动态内容都经过转义：告警的 labels 和表单输入都可能含 HTML
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+}
+function clock(iso) { return iso ? new Date(iso).toLocaleTimeString() : ""; }
+
+async function getJSON(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+  return response.json();
+}
+async function postJSON(path, body) {
+  const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  return {status: response.status, body: await response.json().catch(() => null)};
+}
+
+// ---- 场景：服务端排好时间表，这里只按时 POST 到真实的接入接口 ----
+let timers = [];
+
+async function loadScenarios() {
+  const data = await getJSON("/demo/scenarios");
+  $("scenarios").innerHTML = data.scenarios.map((s) => `
+    <div class="scenario">
+      <b>${esc(s.name)}</b>
+      <p>${esc(s.description)} (${s.requests} requests over ${Math.round(s.duration_seconds / 60)} min at 1x)</p>
+      <button data-scenario="${esc(s.name)}">Run</button>
+    </div>`).join("");
+  document.querySelectorAll("[data-scenario]").forEach((button) =>
+    button.addEventListener("click", () => runScenario(button.dataset.scenario)));
+}
+
+async function runScenario(name) {
+  stopScenario();
+  const speed = Number($("speed").value);
+  const response = await fetch(`/demo/scenarios/${encodeURIComponent(name)}?speed=${speed}`);
+  if (!response.ok) {
+    $("progress").innerHTML = `<span class="error">${esc((await response.json()).detail)}</span>`;
+    return;
+  }
+  const plan = await response.json();
+  const total = plan.steps.length;
+  const last = plan.steps[total - 1].at_seconds;
+  const counts = {};
+  let sent = 0;
+  const show = () => {
+    const outcome = Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(", ");
+    $("progress").textContent = `${name} at ${speed}x: ${sent}/${total} requests sent over ${Math.round(last)}s` + (outcome ? ` (${outcome})` : "");
+  };
+  show();
+  $("stop").disabled = false;
+  for (const step of plan.steps) {
+    timers.push(setTimeout(async () => {
+      const result = await postJSON(step.path, step.body);
+      sent += 1;
+      if (result.status === 200) {
+        for (const r of result.body.results) counts[r.outcome] = (counts[r.outcome] || 0) + 1;
+      } else {
+        counts[`HTTP ${result.status}`] = (counts[`HTTP ${result.status}`] || 0) + 1;
+      }
+      show();
+      if (sent === total) $("stop").disabled = true;
+    }, step.at_seconds * 1000));
+  }
+}
+
+function stopScenario() {
+  timers.forEach(clearTimeout);
+  timers = [];
+  $("stop").disabled = true;
+}
+$("stop").addEventListener("click", () => { stopScenario(); $("progress").textContent += " (stopped)"; });
+
+// ---- 手动发一条告警（generic 格式）----
+$("manual").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const body = {
+    service: $("m-service").value.trim(),
+    metric: $("m-metric").value.trim(),
+    priority: $("m-priority").value,
+    state: $("m-state").value,
+    occurred_at: Math.floor(Date.now() / 1000),
+    message: $("m-message").value,
+    tags: $("m-host").value.trim() ? {host: $("m-host").value.trim()} : {},
+  };
+  const result = await postJSON("/alerts/generic?source=demo-form", body);
+  $("manual-result").innerHTML = result.status === 200
+    ? `result: ${esc(result.body.results.map((r) => r.outcome).join(", "))}`
+    : `<span class="error">HTTP ${result.status}: ${esc(JSON.stringify(result.body?.detail ?? result.body))}</span>`;
+});
+
+// ---- 实时面板：每秒轮询 ----
+function renderIncidents(incidents) {
+  if (!incidents.length) { $("incidents").innerHTML = '<p class="empty">no incidents yet</p>'; return; }
+  // 子事件排在它的根后面、缩进显示（父子只有一层）
+  const roots = incidents.filter((i) => i.parent_id === null).sort((a, b) => b.id - a.id);
+  const childrenOf = (id) => incidents.filter((i) => i.parent_id === id).sort((a, b) => a.id - b.id);
+  const orphans = incidents.filter((i) => i.parent_id !== null && !incidents.some((r) => r.id === i.parent_id));
+  const ordered = [];
+  for (const root of roots) { ordered.push(root); ordered.push(...childrenOf(root.id)); }
+  ordered.push(...orphans);
+  const row = (i) => `
+    <tr>
+      <td class="${i.parent_id !== null ? "child" : ""}">${i.parent_id !== null ? "↳ " : ""}<b>${esc(i.display_id)}</b></td>
+      <td>${esc(i.service)}</td>
+      <td>${esc(i.alertname)}</td>
+      <td class="sev ${esc(i.severity)}">${esc(i.severity)}</td>
+      <td class="status-${esc(i.status)}">${esc(i.status)}
+        ${i.manual_lock ? '<span class="tag">locked</span>' : ""}
+        ${i.flapping ? '<span class="tag">flapping</span>' : ""}
+        ${i.recovered_at && i.status !== "resolved" ? '<span class="tag">recovered</span>' : ""}</td>
+      <td>${i.parent_id !== null ? `child of INC-${i.parent_id}` : ""}</td>
+      <td>${clock(i.opened_at)}</td>
+    </tr>`;
+  $("incidents").innerHTML = `<table>
+    <tr><th>Incident</th><th>Service</th><th>Alert</th><th>Severity</th><th>Status</th><th>Group</th><th>Opened</th></tr>
+    ${ordered.map(row).join("")}</table>`;
+}
+
+function kv(entries) {
+  return entries.length
+    ? entries.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")
+    : '<p class="empty">none</p>';
+}
+
+function renderHealth(h) {
+  const c = h.conservation;
+  $("conservation").innerHTML =
+    `received ${c.received} = rejected ${c.rejected} + duplicate ${c.duplicate} + suppressed ${c.suppressed}` +
+    ` + attached ${c.attached} + pending ${c.pending} ` +
+    (c.balanced ? '<span class="balanced">balanced</span>' : '<span class="unbalanced">NOT BALANCED</span>');
+  $("engine").innerHTML = kv([
+    ["ingest rate (/s)", h.ingest_rate_per_second],
+    ["queue depth (fingerprints)", h.correlate.queue_depth],
+    ["oldest queued (s)", h.correlate.oldest_queued_seconds ?? "-"],
+    ["held fingerprints (8b)", h.correlate.held_fingerprints],
+    ["errors", h.correlate.errors],
+  ]);
+  $("suppressed").innerHTML =
+    "<b>alerts</b>" + kv(Object.entries(h.correlate.suppressed_by_reason)) +
+    '<b style="display:block;margin-top:8px">notifications</b>' + kv(Object.entries(h.notify.suppressed_by_reason));
+}
+
+function renderNotifications(items) {
+  $("notifications").innerHTML = items.length ? items.map((n) => n.outcome === "sent"
+    ? `<div><span class="time">${clock(n.at)}</span><span class="level ${esc(n.level)}">${esc(n.level)}</span>
+         to ${esc(n.teams.join(", "))}: ${esc(n.message)}</div>`
+    : `<div class="suppressed"><span class="time">${clock(n.at)}</span>suppressed (${esc(n.suppress_reason)}):
+         ${esc(n.incident)} ${esc(n.kind)}</div>`).join("") : '<p class="empty">none yet</p>';
+}
+
+async function refresh() {
+  try {
+    const [incidents, health, notifications] = await Promise.all([
+      getJSON("/incidents?limit=100"), getJSON("/health"), getJSON("/notifications?limit=50")]);
+    renderIncidents(incidents.incidents);
+    renderHealth(health);
+    renderNotifications(notifications.notifications);
+    $("status").textContent = `live, updated ${new Date().toLocaleTimeString()}`;
+  } catch (error) {
+    $("status").innerHTML = `<span class="error">cannot reach the service: ${esc(error.message)}</span>`;
+  }
+}
+
+loadScenarios().catch((error) => { $("scenarios").innerHTML = `<p class="error">${esc(error.message)}</p>`; });
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

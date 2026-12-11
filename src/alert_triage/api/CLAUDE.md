@@ -14,6 +14,7 @@
   | `POST /incidents/{id}/split` | 拆分（A2） |
   | `POST /incidents/{id}/link` | 人工挂接，确认疑似根因（A3） |
   | `GET /incidents/{id}/rca` | RCA 草稿，模板生成，不调大模型（A4） |
+  | `GET /notifications?limit=` | 最近的通知决定（发出和抑制），新的在前；演示页面的通知流用（demo D1） |
 - 人工操作的请求体都带 `actor`（1–100 字符），记进时间线。**没有鉴权**：和规则重新加载
   接口一样是演示用，README 写明生产环境必须加。
 - 错误码：事件不存在 404；状态转换不允许 409（请求本身没问题，和事件当前状态冲突）；

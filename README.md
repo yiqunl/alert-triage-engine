@@ -24,7 +24,8 @@ docker compose up --build -d
 ```
 
 The service listens on http://localhost:8000; `docker compose ps` shows it as `healthy`
-once `/health` answers. Then send a scenario from inside the container (no local Python
+once `/health` answers. The quickest way to see it work is the [demo page](#demo-page) at
+http://localhost:8000/demo. Then send a scenario from inside the container (no local Python
 needed) and look at the result:
 
 ```bash
@@ -487,6 +488,25 @@ checks the conservation equation in the middle of the scenario and at the end.
 | `cascade-reversed` | The same failure, but `gateway` reports first and `orders-db` last | No re-rooting: three separate incidents. The earlier downstream incidents note a suspected upstream root, and `orders-db` notes which incidents it may be the root of. |
 | `slow-burn` | Upstream burn-rate alerts for one SLO: the 6h window fires a ticket, 40 minutes later the 1h window fires a page, then both recover | One incident, opened at P3 and escalated to P1 when the page arrives. It closes 5 minutes after both windows recover. |
 | `slow-burn-cascade` | The same, but `orders-db` failed 2 minutes earlier | The burn-rate incident is a user-facing symptom and is linked under the `orders-db` root cause. |
+
+### Demo page
+
+Open http://localhost:8000/demo in a browser while the service runs. From there you can:
+
+- run `storm`, `cascade`, `cascade-reversed` or `slow-burn` at a chosen speed (default 20x);
+- send a single alert through a small form (generic format, source `demo-form`);
+- watch the incidents (children indented under their root), the conservation equation, the
+  correlation queue, suppressions by reason and the notification feed, refreshed every second.
+
+The page has no logic of its own. The service renders each scenario's schedule
+(`GET /demo/scenarios/{name}?speed=`, starting now) and the browser posts every request to
+the real ingest endpoints, so alerts go through the whole pipeline exactly as with `send`.
+`flapping` is not offered live because it takes 90 minutes; use `report flapping`. The page
+loads nothing from the internet. To start a demo from an empty database, run
+`docker compose down -v` and then `docker compose up -d`.
+
+`GET /notifications?limit=` lists the most recent notification decisions (sent and
+suppressed), newest first.
 
 ### Running scenarios yourself
 

@@ -73,6 +73,11 @@ class NotificationRepository:
         return [self._to_record(r) for r in self._conn.execute(
             "SELECT * FROM notifications WHERE incident_id = ? ORDER BY id", (incident_id,))]
 
+    def recent(self, limit: int) -> list[NotificationRecord]:
+        """最近的通知决定（发出和抑制），新的在前。演示页面的通知流用。"""
+        return [self._to_record(r) for r in self._conn.execute(
+            "SELECT * FROM notifications ORDER BY id DESC LIMIT ?", (limit,))]
+
     def all(self) -> list[NotificationRecord]:
         return [self._to_record(r) for r in self._conn.execute("SELECT * FROM notifications ORDER BY id")]
 

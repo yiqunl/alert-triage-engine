@@ -2,7 +2,8 @@
 
 import pytest
 
-from alert_triage.generators.__main__ import SCENARIOS, main
+from alert_triage.generators.__main__ import main
+from alert_triage.generators.catalog import SCENARIOS
 from alert_triage.generators.files import load
 
 

@@ -29,6 +29,7 @@ from alert_triage.ingest.rate import IngestRate
 from alert_triage.notify.notifier import Notifier
 from alert_triage.notify.teams import RuleBook as TeamsRuleBook
 from alert_triage.api.routes import router as api_router
+from alert_triage.demo.routes import router as demo_router
 from alert_triage.incidents.service import IncidentService
 from alert_triage.ingest.routes import build_router as build_ingest_router
 from alert_triage.rule_routes import router as rule_router
@@ -106,6 +107,7 @@ def create_app(
     app.include_router(build_ingest_router(clock))
     app.include_router(rule_router)
     app.include_router(api_router)
+    app.include_router(demo_router)
 
     # 整个服务的健康状态，不属于某个模块，所以放在这里。
     @app.get("/health")
