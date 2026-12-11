@@ -14,7 +14,7 @@
     以"现在"（注入的 Clock）为起点渲染每一步：`at_seconds`（相对开始）、接入路径、请求体。
   - 浏览器按 `at_seconds` 把请求逐条 POST 到真实的接入接口：告警走完整链路（接入、幂等、指纹、
     关联、通知），页面只是代替了 `send` 命令。
-  - 可选场景：storm、cascade、cascade-reversed（演示人工挂接）、slow-burn。flapping 不做实时
+  - 可选场景：storm、cascade、cascade-reversed（演示人工挂接）、cascade-storm（全链路风暴，最复杂）、slow-burn。flapping 不做实时
     （要 90 分钟），用 `report` 展示（Colin 的决定）。速度默认 20，范围 1–100。
 - **手动发单条告警**：表单按 generic 格式 POST 到 `/alerts/generic?source=demo-form`。
 - **实时面板**（每秒轮询）：事件列表（`GET /incidents`）、`/health` 的守恒等式、队列深度、
