@@ -286,4 +286,40 @@ database as the alerts.
 
 ## Scenarios
 
-_Coming soon: storm, flapping, slow burn, cascade._
+Scenario generators produce synthetic alert traffic for the classic on-call problems. A
+scenario is a list of requests, each at an offset from the start, so the same scenario can
+be replayed from any moment. Generators are seeded and deterministic.
+
+Scenario tests in `tests/scenario/` replay each one through the real service: HTTP ingest,
+idempotency, fingerprinting, correlation and incidents. Only the clock is fake, so a
+30-minute scenario finishes in milliseconds and always gives the same result. Every test
+checks the conservation equation in the middle of the scenario and at the end.
+
+| Scenario | What happens | Expected result |
+|---|---|---|
+| `storm` | 500 pods of one service fire the same alert within 90 seconds through Alertmanager; some webhooks are delivered twice; all pods recover after 20 minutes | One incident. Every redelivery counts as a duplicate. The incident closes 5 minutes after the last pod recovers. Nothing is pending at the end. |
+| `flapping` | One disk-latency alert fires every 5 minutes and recovers after 1 minute, for 90 minutes | One incident that is never closed or reopened while flapping. It is marked flapping on the third firing, gets exactly one "still flapping" reminder 60 minutes later, closes 5 minutes after the last recovery, and the mark clears one window later. |
+| `cascade` | `orders-db` fails, then `checkout-api` and two `gateway` nodes follow within a minute, through the generic format; all recover after 15 minutes | One group rooted at `orders-db`, with both dependents linked directly under it. The root closes only after its children. |
+| `cascade-reversed` | The same failure, but `gateway` reports first and `orders-db` last | No re-rooting: three separate incidents. The earlier downstream incidents note a suspected upstream root, and `orders-db` notes which incidents it may be the root of. |
+
+The slow-burn scenario comes with the burn-rate module.
+
+### Running scenarios yourself
+
+```bash
+python -m alert_triage.generators list
+python -m alert_triage.generators report flapping            # replay in-process, print the timeline
+python -m alert_triage.generators send cascade --to http://localhost:8000 --speed 20
+python -m alert_triage.generators export storm -o storm.jsonl
+```
+
+- `report` replays a scenario in-process with a fake clock and prints each incident's
+  timeline and the conservation equation. It needs the dev dependencies
+  (`pip install -e ".[dev]"`). `--full` shows every timeline entry.
+- `send` posts a scenario to a running service in real time. `--speed 20` compresses the
+  scenario 20 times. The service's own windows are not compressed: incidents still close 5
+  minutes after recovery. A 90-minute flapping scenario is therefore shown with `report`, not
+  `send`.
+- `export` writes a scenario to a JSONL file: a header line, then one line per request with
+  times in seconds from the start. `send` and `report` accept such a file in place of a
+  scenario name, so you can edit a scenario and replay it.
