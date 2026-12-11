@@ -116,7 +116,7 @@ def test_suspected_upstream_root_asks_the_group_root_owner_to_confirm():
 
 @pytest.mark.parametrize("kind", [
     m.ACKED, m.ALERTS_ATTACHED, m.RECOVERED, m.CHILD_LINKED, m.POSSIBLE_ROOT_OF, m.FLAPPING_CLEARED,
-    m.MANUAL_REOPEN, m.RECURRED_AS, m.LINKED_TO_PARENT,
+    m.MANUAL_REOPEN, m.RECURRED_AS, m.LINKED_TO_PARENT, m.CHILD_UNLINKED,
 ])
 def test_other_changes_do_not_notify(kind):
     assert decide(kind) is None
@@ -125,3 +125,13 @@ def test_other_changes_do_not_notify(kind):
 def test_child_linked_never_pages_the_parent_again():
     assert decide(m.CHILD_LINKED, incident("P1")) is None
     assert isinstance(decide(m.OPENED, incident("P1")), Notify)
+
+
+@pytest.mark.parametrize("severity", ["P1", "P2", "P3", "P4"])
+@pytest.mark.parametrize("flapping", [False, True])
+def test_unlinked_is_always_a_ticket_to_its_own_team(severity, flapping):
+    """被人移出组：不看级别、不受 flapping 抑制，固定 ticket 给它自己的团队（Colin 的决定）。"""
+    e = TimelineEntry(at=NOW, kind=m.UNLINKED_FROM, actor="colin", detail={"parent": 3})
+    decision = route(e, incident(severity, flapping=flapping, service="checkout-api"), TEAMS)
+    assert (decision.level, decision.teams) == (TICKET, OWNER)
+    assert "unlinked from INC-3 by colin" in decision.message

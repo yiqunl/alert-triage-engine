@@ -103,6 +103,10 @@ def _clues(d: RcaInput) -> list[str]:
         elif e.kind == m.LINKED_TO_PARENT:
             lines.append(f"- Moved under INC-{x['parent']} ({x['root_service']}) by {e.actor}, "
                          f"together with INC-{x['via']}.")
+        elif e.kind == m.UNLINKED_FROM:
+            lines.append(f"- Unlinked from INC-{x['parent']} by {e.actor}: no longer treated as a downstream symptom.")
+        elif e.kind == m.CHILD_UNLINKED:
+            lines.append(f"- INC-{x['child']} ({x['service']}) was unlinked from this group by {e.actor}.")
         elif e.kind == m.SUSPECTED_UPSTREAM_ROOT:
             lines.append(f"- INC-{x['incident']} on {x['service']} opened later further upstream: "
                          "suspected root cause, not re-rooted automatically, needs confirmation.")

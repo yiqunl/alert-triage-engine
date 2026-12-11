@@ -103,10 +103,16 @@ def route(
     if kind == m.RESOLVED:
         return Notify(INFO, notified, f"{name} resolved") if notified else None
 
+    if kind == m.UNLINKED_FROM:
+        # 挂着的时候它的升级被压住了（子事件不叫人）；被人移出后要让它的团队知道"现在归你们负责"。
+        # 固定 ticket（Colin 的决定）：这是人的操作，不看级别、也不受 flapping 抑制
+        return Notify(TICKET, owner, f"{name} was unlinked from INC-{entry.detail['parent']} by {entry.actor}; "
+                                     f"it is now handled on its own")
+
     if kind == m.SUSPECTED_UPSTREAM_ROOT:
         return Notify(INFO, owner, f"{name}: INC-{entry.detail['incident']} on {entry.detail['service']} "
                                    f"may be the upstream root cause; please confirm")
 
-    # 其余（acked、alerts_attached、recovered、child_linked、possible_root_of、人工操作……）不通知。
+    # 其余（acked、alerts_attached、recovered、child_linked、child_unlinked、possible_root_of、人工操作……）不通知。
     # child_linked：父事件只 page 一次；possible_root_of：新事件的 opened 已经通知过它的 owner。
     return None

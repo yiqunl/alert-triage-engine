@@ -13,6 +13,7 @@
   | `POST /incidents/{id}/ack` / `resolve` / `reopen` | 人工 ack、关闭、手动重开（A1） |
   | `POST /incidents/{id}/split` | 拆分（A2） |
   | `POST /incidents/{id}/link` | 人工挂接，确认疑似根因（A3） |
+  | `POST /incidents/{id}/unlink` | 解除挂接：子事件移出，重新独立（U1） |
   | `GET /incidents/{id}/rca` | RCA 草稿，模板生成，不调大模型（A4） |
   | `GET /notifications?limit=` | 最近的通知决定（发出和抑制），新的在前；演示页面的通知流用（demo D1） |
 - 人工操作的请求体都带 `actor`（1–100 字符），记进时间线；可选的 `comment`（去首尾空白后
@@ -47,7 +48,7 @@
   （`moved_children`）；都带操作人，一个事务。不在依赖图上游也允许，只注明。人工操作不通知；
   挂上之后它就是子事件，之后的升级按路由表被抑制（父事件只 page 一次）。
   拒绝：挂到自己 422；child 或 parent 已关闭、child 已在别的组里、parent 本身是子事件 409。
-  不做取消挂接。
+  当初不做取消挂接（推荐被采纳）；之后 Colin 决定加上，见 U1。
 - A4：RCA 草稿（已完成）。`GET /incidents/{id}/rca`，返回 Markdown（`text/markdown`）。
   组装在 `incidents/rca.py`（纯函数 `draft(RcaInput)`），api 只从各 repository 取数据传进去。
   节：概要、影响（成员、来源、子事件；成员多时只列告警最多的 10 个）、时间线（`alerts_attached`、
@@ -55,9 +56,16 @@
   按原因的被抑制通知）、发出的通知、命中的规则版本、留给人填的"根本原因""改进项"。
   每一句都来自已有数据，不推测；随时可取，只读。草稿是对外输出，用英文。
 
+- U1：解除挂接（Colin 决定加上，2026-12-11）。`POST /incidents/{id}/unlink`，请求体 `actor` + 可选 `comment`。
+  规则在 `IncidentService.unlink()`：子事件重新成为根、加锁（引擎只在新开事件时挂接，不会挂回去）；
+  只移出这一个；引擎挂的和人挂的都能解除；父事件不变，不再等它关闭。时间线：子事件 `unlinked_from`、
+  父事件 `child_unlinked`，同一事务，都带操作人和 comment。通知：`unlinked_from` 固定 ticket 给子事件
+  自己的团队（不看级别、不受 flapping 抑制，Colin 的决定），`child_unlinked` 不通知。
+  拒绝：不是子事件、已关闭 409；不存在 404；请求体不对 422。
+
 ## 不做
 
-- 不写 SQL（经 repository 层）；不做鉴权、合并事件、取消挂接、re-root。
+- 不写 SQL（经 repository 层）；不做鉴权、合并事件、re-root。
 
 ## 必测边界
 
@@ -74,3 +82,5 @@
 - RCA：每一节都在；没关闭的写"到目前为止"；关闭的有结束时间和时长；重复投递计入投递数；
   成员多时只列前 10；`startsAt` 早于开事件时注明；ack 的人和时间；级联的根和子事件、反序级联的
   疑似根因和人工挂接、拆分两边都有线索；没有线索时明说；表格里的 `|` 和换行被转义；只读；404
+- 解除挂接：只移出这一个、重新成为根并加锁、两边时间线和 comment、团队收到 ticket、之后的升级照常通知、
+  引擎不会挂回去、父事件不再等它关闭、人工挂接也能解除；409（根、已关闭）且什么都不改；404；422

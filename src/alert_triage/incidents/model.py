@@ -64,6 +64,8 @@ LINKED_TO_PARENT = "linked_to_parent"                # 子事件：挂到父事�
 CHILD_LINKED = "child_linked"                        # 父事件：挂入子事件 INC-y
 SUSPECTED_UPSTREAM_ROOT = "suspected_upstream_root"  # 组的根：更上游的 INC-x 后开出，疑似根因，待确认（不换根）
 POSSIBLE_ROOT_OF = "possible_root_of"                # 后开出的上游事件：可能是这些组的根因
+UNLINKED_FROM = "unlinked_from"                      # 子事件：被人从父事件 INC-x 下移出，重新独立
+CHILD_UNLINKED = "child_unlinked"                    # 父事件：子事件 INC-y 被移出
 # 人工拆分（根目录第 14 条）
 SPLIT = "split"            # 原事件：部分成员移到了 INC-y
 SPLIT_FROM = "split_from"  # 新事件：从 INC-x 拆出来（新事件的第一条，代替 opened：人工操作不通知）
