@@ -27,6 +27,7 @@
   button { padding: 6px 12px; border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 6px; font: inherit; cursor: pointer; }
   button.secondary { background: #fff; color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
+  button.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
   .scenario { border-top: 1px solid var(--line); padding: 8px 0; }
   .scenario:first-of-type { border-top: 0; }
   .scenario b { display: block; }
@@ -85,6 +86,7 @@
       <div id="scenarios"><p class="empty">loading…</p></div>
       <div class="row" style="margin-top:8px">
         <button class="secondary" id="stop" disabled>Stop sending</button>
+        <button class="danger" id="reset" hidden>Reset demo data</button>
       </div>
       <div class="progress" id="progress"></div>
     </section>
@@ -191,6 +193,7 @@ let timers = [];
 
 async function loadScenarios() {
   const data = await getJSON("/demo/scenarios");
+  $("reset").hidden = !data.reset_enabled;   // 服务端开关（ALERT_TRIAGE_DEMO_RESET）关着就不显示
   $("scenarios").innerHTML = data.scenarios.map((s) => `
     <div class="scenario">
       <b>${esc(s.name)}</b>
@@ -241,6 +244,22 @@ function stopScenario() {
   $("stop").disabled = true;
 }
 $("stop").addEventListener("click", () => { stopScenario(); $("progress").textContent += " (stopped)"; });
+
+// 清空演示数据：先停掉还没发完的场景（否则旧场景的请求会接着发进新库），再清空
+$("reset").addEventListener("click", async () => {
+  if (!confirm("Delete all alerts, incidents, timelines and notifications? This cannot be undone.")) return;
+  stopScenario();
+  const result = await postJSON("/demo/reset", {actor: actor()});
+  if (result.status !== 200) {
+    $("progress").innerHTML = `<span class="error">reset failed: HTTP ${result.status}</span>`;
+    return;
+  }
+  selected = null;
+  $("detail-section").hidden = true;
+  const total = Object.values(result.body.deleted).reduce((a, b) => a + b, 0);
+  $("progress").textContent = `demo data reset by ${result.body.reset_by} (${total} rows deleted)`;
+  refresh();
+});
 
 // ---- 手动发一条告警（generic 格式）----
 $("manual").addEventListener("submit", async (event) => {
