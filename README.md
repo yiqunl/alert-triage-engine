@@ -10,7 +10,8 @@ The service receives alerts only, never metrics or health signals. Anything comp
 from metrics, such as SLO burn rates, is computed upstream (for example in Prometheus)
 and arrives here as an alert. See [SLO burn rates](#slo-burn-rates).
 
-> Status: work in progress. Sections below are filled in as modules land.
+> How it was built with Claude Code: [AI_WORKFLOW.md](AI_WORKFLOW.md). What a production
+> deployment would change, and the known limitations: [docs/production.md](docs/production.md).
 
 ## Requirements
 
