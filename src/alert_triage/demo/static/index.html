@@ -19,7 +19,7 @@
   header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
   header h1 { font-size: 18px; margin: 0; }
   header .status { color: var(--muted); }
-  main { display: grid; grid-template-columns: 340px 1fr; gap: 16px; padding: 16px 20px; align-items: start; }
+  main { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; padding: 16px 20px; align-items: start; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
   section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
   label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 2px; }
@@ -54,12 +54,25 @@
   .level.page { color: var(--p1); } .level.ticket { color: var(--p2); } .level.info { color: var(--p4); }
   .suppressed { color: var(--muted); }
   .error { color: var(--bad); }
+  .ok { color: var(--ok); }
+  #incidents tr[data-id] { cursor: pointer; }
+  #incidents tr[data-id]:hover { background: #f2f6fd; }
+  #incidents tr.selected { background: #e6eefc; }
+  header .actor { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  header .actor input { width: 160px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .subhead { font-weight: 600; margin: 14px 0 6px; }
+  .detail-table td, .detail-table th { font-size: 13px; padding: 4px 6px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--muted); word-break: break-word; }
+  pre.rca { white-space: pre-wrap; background: #f6f7f9; border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 12px; max-height: 480px; overflow-y: auto; }
+  .hint { font-size: 12px; color: var(--muted); }
 </style>
 </head>
 <body>
 <header>
   <h1>AlertTriage</h1>
   <span class="status" id="status">connecting…</span>
+  <label class="actor" for="actor">Acting as <input id="actor" value="demo-user" maxlength="100"></label>
 </header>
 
 <main>
@@ -106,6 +119,24 @@
     <section>
       <h2>Incidents</h2>
       <div id="incidents"><p class="empty">no incidents yet</p></div>
+      <p class="hint">Click an incident to see its timeline and act on it.</p>
+    </section>
+
+    <section id="detail-section" hidden>
+      <h2>Incident detail</h2>
+      <div id="detail"></div>
+      <div class="actions">
+        <button id="act-ack">Ack</button>
+        <button id="act-resolve">Resolve</button>
+        <button id="act-reopen">Reopen</button>
+        <button class="secondary" id="act-rca">Show RCA draft</button>
+        <button class="secondary" id="act-close">Close</button>
+      </div>
+      <div class="progress" id="action-result"></div>
+      <div id="link-box"></div>
+      <div id="members"></div>
+      <div id="timeline"></div>
+      <div id="rca"></div>
     </section>
 
     <section>
@@ -236,7 +267,7 @@ function renderIncidents(incidents) {
   for (const root of roots) { ordered.push(root); ordered.push(...childrenOf(root.id)); }
   ordered.push(...orphans);
   const row = (i) => `
-    <tr>
+    <tr data-id="${i.id}" class="${i.id === selected ? "selected" : ""}">
       <td class="${i.parent_id !== null ? "child" : ""}">${i.parent_id !== null ? "↳ " : ""}<b>${esc(i.display_id)}</b></td>
       <td>${esc(i.service)}</td>
       <td>${esc(i.alertname)}</td>
@@ -289,7 +320,9 @@ async function refresh() {
   try {
     const [incidents, health, notifications] = await Promise.all([
       getJSON("/incidents?limit=100"), getJSON("/health"), getJSON("/notifications?limit=50")]);
+    incidentsCache = incidents.incidents;
     renderIncidents(incidents.incidents);
+    if (selected !== null) renderDetail(await getJSON(`/incidents/${selected}`));
     renderHealth(health);
     renderNotifications(notifications.notifications);
     $("status").textContent = `live, updated ${new Date().toLocaleTimeString()}`;
@@ -297,6 +330,132 @@ async function refresh() {
     $("status").innerHTML = `<span class="error">cannot reach the service: ${esc(error.message)}</span>`;
   }
 }
+
+// ---- 事件详情和人工操作（D2）：只调 api 模块的接口，规则都在服务端 ----
+let selected = null;          // 选中的事件 id
+let incidentsCache = [];      // 最近一次的事件列表：挂接的候选父事件从这里选
+const checkedMembers = new Set();  // 拆分时勾选的成员（source + label_hash），刷新时保留
+let chosenParent = null;      // 挂接下拉框里选的父事件，刷新时保留
+let lastMembersKey = "";      // 成员没变时不重画，免得打断勾选
+let lastLinkKey = "";         // 候选父事件没变时不重画，免得打开的下拉框被每秒的刷新关掉
+
+const actor = () => $("actor").value.trim() || "demo-user";
+const memberKey = (m) => JSON.stringify([m.source, m.label_hash]);
+
+$("incidents").addEventListener("click", (event) => {
+  const row = event.target.closest("tr[data-id]");
+  if (row) select(Number(row.dataset.id));
+});
+$("act-close").addEventListener("click", () => { selected = null; $("detail-section").hidden = true; refresh(); });
+
+function select(id) {
+  if (selected !== id) {
+    checkedMembers.clear(); chosenParent = null; lastMembersKey = ""; lastLinkKey = "";
+    $("rca").innerHTML = ""; $("action-result").textContent = "";
+  }
+  selected = id;
+  $("detail-section").hidden = false;
+  refresh();
+}
+
+function shortDetail(detail) {
+  return Object.entries(detail).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ");
+}
+
+function renderDetail(d) {
+  const i = d.incident;
+  $("detail").innerHTML = `
+    <div><b>${esc(i.display_id)}</b> ${esc(i.service)} ${esc(i.alertname)}
+      <span class="sev ${esc(i.severity)}">${esc(i.severity)}</span>
+      <span class="status-${esc(i.status)}">${esc(i.status)}</span>
+      ${i.manual_lock ? '<span class="tag">locked</span>' : ""}${i.flapping ? '<span class="tag">flapping</span>' : ""}
+      ${i.parent_id !== null ? `<span class="tag">child of INC-${i.parent_id}</span>` : ""}</div>
+    ${d.children.length ? `<div class="hint">children: ${esc(d.children.join(", "))}</div>` : ""}`;
+  // 按钮只按状态开关（open -> ack -> resolved，resolved -> open）；最终是否允许由服务端判断（409）
+  $("act-ack").disabled = i.status !== "open";
+  $("act-resolve").disabled = i.status === "resolved";
+  $("act-reopen").disabled = i.status !== "resolved";
+  renderLinkBox(d);
+  renderMembers(d);
+  $("timeline").innerHTML = `<div class="subhead">Timeline</div>
+    <table class="detail-table"><tr><th>Time</th><th>Event</th><th>By</th><th>Detail</th></tr>
+    ${d.timeline.map((e) => `<tr><td>${clock(e.at)}</td><td>${esc(e.kind)}</td><td>${esc(e.actor)}</td>
+      <td class="mono">${esc(shortDetail(e.detail))}</td></tr>`).join("")}</table>`;
+}
+
+// 人工挂接：只有组的根、且没关闭的事件能挂；候选 = 其他没关闭的根。
+// 时间线里有"疑似更上游根因"时预选它（不做 re-root 的补充：由人确认）
+function renderLinkBox(d) {
+  const i = d.incident;
+  const candidates = i.parent_id !== null || i.status === "resolved" ? []
+    : incidentsCache.filter((c) => c.id !== i.id && c.parent_id === null && c.status !== "resolved");
+  const suspected = d.timeline.filter((e) => e.kind === "suspected_upstream_root").map((e) => e.detail.incident).pop();
+  const key = JSON.stringify([candidates.map((c) => c.id), suspected ?? null]);
+  if (key === lastLinkKey) return;
+  lastLinkKey = key;
+  if (!candidates.length) { $("link-box").innerHTML = ""; return; }
+  if (chosenParent === null || !candidates.some((c) => c.id === chosenParent)) {
+    chosenParent = candidates.some((c) => c.id === suspected) ? suspected : candidates[0].id;
+  }
+  $("link-box").innerHTML = `<div class="subhead">Confirm a root cause</div>
+    <div class="row">
+      <select id="link-parent">${candidates.map((c) => `<option value="${c.id}" ${c.id === chosenParent ? "selected" : ""}>
+        ${esc(c.display_id)} ${esc(c.service)}${c.id === suspected ? " (suspected upstream root)" : ""}</option>`).join("")}</select>
+      <button id="act-link" style="flex:0 0 auto">Link under it</button>
+    </div>
+    <div class="hint">Moves this group (and its children) under the chosen incident. The engine never does this on its own.</div>`;
+  $("link-parent").addEventListener("change", (event) => { chosenParent = Number(event.target.value); });
+  $("act-link").addEventListener("click", () =>
+    act(`/incidents/${i.id}/link`, {actor: actor(), parent_id: chosenParent}, "linked"));
+}
+
+// 拆分：勾选要移走的成员。成员没变时不重画，勾选不会被每秒的刷新打断
+function renderMembers(d) {
+  const key = JSON.stringify([d.incident.status, d.members.map((m) => [memberKey(m), m.status, m.alerts])]);
+  if (key === lastMembersKey) return;
+  lastMembersKey = key;
+  const canSplit = d.incident.status !== "resolved" && d.members.length > 1;
+  const shown = d.members.slice(0, 200);
+  $("members").innerHTML = `<div class="subhead">Members (${d.members.length})</div>
+    <table class="detail-table"><tr>${canSplit ? "<th></th>" : ""}<th>Source</th><th>Labels</th><th>Latest</th><th>Alerts</th></tr>
+    ${shown.map((m) => `<tr>
+      ${canSplit ? `<td><input type="checkbox" data-member="${esc(memberKey(m))}" ${checkedMembers.has(memberKey(m)) ? "checked" : ""}></td>` : ""}
+      <td>${esc(m.source)}</td>
+      <td class="mono">${esc(Object.entries(m.labels).map(([k, v]) => `${k}=${v}`).join(", "))}</td>
+      <td>${esc(m.status)}</td><td>${m.alerts}</td></tr>`).join("")}</table>
+    ${d.members.length > shown.length ? `<div class="hint">${d.members.length - shown.length} more not shown</div>` : ""}
+    ${canSplit ? '<div class="actions"><button id="act-split">Split selected into a new incident</button></div>' : ""}`;
+  document.querySelectorAll("[data-member]").forEach((box) => box.addEventListener("change", () => {
+    box.checked ? checkedMembers.add(box.dataset.member) : checkedMembers.delete(box.dataset.member);
+  }));
+  if (canSplit) $("act-split").addEventListener("click", () => {
+    const members = [...checkedMembers].map((k) => { const [source, label_hash] = JSON.parse(k); return {source, label_hash}; });
+    act(`/incidents/${d.incident.id}/split`, {actor: actor(), members}, "split").then((ok) => { if (ok) checkedMembers.clear(); });
+  });
+}
+
+// 人工操作：409（和当前状态冲突）/ 422（请求不对）把服务端的原因原样显示出来
+async function act(path, body, done) {
+  const result = await postJSON(path, body);
+  if (result.status === 200) {
+    const created = result.body.split ? ` -> new ${result.body.split.display_id}` : "";
+    $("action-result").innerHTML = `<span class="ok">${esc(done)} by ${esc(body.actor)}${esc(created)}</span>`;
+  } else {
+    const detail = result.body?.detail;
+    $("action-result").innerHTML = `<span class="error">HTTP ${result.status}: ${esc(typeof detail === "string" ? detail : JSON.stringify(detail))}</span>`;
+  }
+  lastMembersKey = ""; lastLinkKey = "";
+  await refresh();
+  return result.status === 200;
+}
+
+$("act-ack").addEventListener("click", () => act(`/incidents/${selected}/ack`, {actor: actor()}, "acknowledged"));
+$("act-resolve").addEventListener("click", () => act(`/incidents/${selected}/resolve`, {actor: actor()}, "resolved"));
+$("act-reopen").addEventListener("click", () => act(`/incidents/${selected}/reopen`, {actor: actor()}, "reopened"));
+$("act-rca").addEventListener("click", async () => {
+  const response = await fetch(`/incidents/${selected}/rca`);
+  $("rca").innerHTML = `<div class="subhead">RCA draft (Markdown)</div><pre class="rca">${esc(await response.text())}</pre>`;
+});
 
 loadScenarios().catch((error) => { $("scenarios").innerHTML = `<p class="error">${esc(error.message)}</p>`; });
 refresh();

@@ -39,6 +39,15 @@ def test_page_is_html_and_every_endpoint_it_calls_exists(client):
     assert "/alerts/generic?source=demo-form" in page
 
 
+def test_page_uses_the_api_for_every_manual_operation(client):
+    """D2：人工操作都调 api 模块的接口（规则在服务端），页面里没有另一套。"""
+    page = client.get("/demo").text
+    for action in ("ack", "resolve", "reopen", "split", "link", "rca"):
+        assert f"/incidents/${{selected}}/{action}" in page or f"/incidents/${{i.id}}/{action}" in page \
+            or f"/incidents/${{d.incident.id}}/{action}" in page, action
+    assert '"suspected_upstream_root"' in page    # 挂接时预选疑似根因
+
+
 def test_live_scenarios_exclude_flapping(client):
     names = [s["name"] for s in client.get("/demo/scenarios").json()["scenarios"]]
     assert names == ["storm", "cascade", "cascade-reversed", "slow-burn"]

@@ -496,7 +496,14 @@ Open http://localhost:8000/demo in a browser while the service runs. From there 
 - run `storm`, `cascade`, `cascade-reversed` or `slow-burn` at a chosen speed (default 20x);
 - send a single alert through a small form (generic format, source `demo-form`);
 - watch the incidents (children indented under their root), the conservation equation, the
-  correlation queue, suppressions by reason and the notification feed, refreshed every second.
+  correlation queue, suppressions by reason and the notification feed, refreshed every second;
+- click an incident to see its timeline and members, and act on it as the name in
+  "Acting as": ack, resolve, reopen, show the RCA draft, link the group under another root
+  (the suspected upstream root is preselected), or tick members and split them out.
+
+A good live run: `cascade-reversed` gives three separate incidents with "may be the upstream
+root cause" notes; open the `gateway` and `checkout-api` incidents and link each under
+`orders-db` to get one group.
 
 The page has no logic of its own. The service renders each scenario's schedule
 (`GET /demo/scenarios/{name}?speed=`, starting now) and the browser posts every request to
