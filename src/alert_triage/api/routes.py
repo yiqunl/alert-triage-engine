@@ -1,7 +1,7 @@
 """事件的查询接口和人工操作接口。
 
 - 查询：列表、详情（时间线、成员、子事件、通知）、最近的通知。
-- 人工操作：ack、resolve、手动重开、拆分、人工挂接（根目录第 14 条：设 manual_lock，时间线记操作人，
+- 人工操作：ack、resolve、手动重开、拆分、人工挂接、解除挂接（根目录第 14 条：设 manual_lock，时间线记操作人，
   可选的 comment 记在同一条时间线里）。
 - RCA 草稿：Markdown，模板生成（incidents/rca.py）。
 
@@ -147,6 +147,19 @@ async def split(request: Request, incident_id: int, body: SplitAction):
         # 选的成员不对（空、不属于这个事件、全部）：请求本身有问题
         raise HTTPException(status_code=422, detail=str(error)) from None
     return {"incident": _incident(state.incidents.get(incident_id)), "split": _incident(new)}
+
+
+@router.post("/incidents/{incident_id}/unlink")
+async def unlink(request: Request, incident_id: int, body: ManualAction):
+    """把这个子事件从父事件下移出，重新独立（挂错了的撤回）。它的团队会收到一张 ticket。"""
+    state = request.app.state
+    child = _get(request, incident_id)
+    parent_id = child.parent_id
+    try:
+        unlinked = state.incident_service.unlink(child, actor=body.actor, now=state.clock.now(), comment=body.comment)
+    except m.InvalidTransition as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    return {"incident": _incident(unlinked), "former_parent": _incident(state.incidents.get(parent_id))}
 
 
 @router.post("/incidents/{incident_id}/link")

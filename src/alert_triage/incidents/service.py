@@ -235,6 +235,32 @@ class IncidentService:
             )
         return linked
 
+    def unlink(self, child: Incident, *, actor: str, now: datetime, comment: str | None = None) -> Incident:
+        """人工解除挂接：把一个子事件从它的父事件下移出，重新成为独立的根。
+
+        - 引擎按依赖图挂的和人工挂的都能解除（人工操作优先，根目录第 14 条）。
+        - 只移出这一个事件；它当初挂接时一起带过来的事件不跟着动（父子只有一层，各自独立）。
+        - 保持 / 加上 manual_lock：归属仍然是人定的，自动逻辑不能再改（引擎也只在新开事件时挂接）。
+        - 父事件的状态不变；它在等子事件关闭的话，少了这一个，之后由 tick 照常判断。
+        - 拒绝（InvalidTransition）：已关闭的事件；本来就不是子事件。
+        子事件记 unlinked_from（notify 据此给它自己的团队发 ticket：现在归你们负责），
+        父事件记 child_unlinked；同一事务，两边都记操作人和 comment。
+        """
+        if child.status == "resolved":
+            raise m.InvalidTransition(f"{child.display_id} is resolved; only open incidents can be unlinked")
+        if child.parent_id is None:
+            raise m.InvalidTransition(f"{child.display_id} is not linked under another incident")
+        parent_id = child.parent_id
+        unlinked = replace(child, parent_id=None, manual_lock=True)
+        self._repo.update(
+            unlinked,
+            TimelineEntry(at=now, kind=m.UNLINKED_FROM, actor=actor, detail=_noted({"parent": parent_id}, comment)),
+            others=((parent_id, TimelineEntry(at=now, kind=m.CHILD_UNLINKED, actor=actor,
+                                              detail=_noted({"child": child.id, "service": child.service},
+                                                            comment))),),
+        )
+        return unlinked
+
     def note_suspected_root(self, upstream: Incident, roots: list[Incident], *, now: datetime) -> None:
         """不做 re-root：更上游的事件后开出时，只在已有组的根上记"疑似更上游根因，待确认"，
         新事件上记它可能是哪些组的根因。不改任何事件的父子关系。"""

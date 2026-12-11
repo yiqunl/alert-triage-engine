@@ -22,7 +22,8 @@
   | `awaiting_manual_resolve` | ticket 给 owner 团队，消息里注明是谁 ack 的 |
   | `resolved` | info 给之前通知过的所有团队；谁都没通知过就不发 |
   | `suspected_upstream_root` | info 给这个组的根的 owner，请确认 |
-  | 其余（`child_linked`、`possible_root_of`、`acked`、`alerts_attached`、`recovered`、人工操作……） | 不通知 |
+  | `unlinked_from`（人工解除挂接） | 固定 ticket 给它自己的团队：不看级别、不受 flapping 抑制（Colin 的决定，api U1） |
+  | 其余（`child_linked`、`child_unlinked`、`possible_root_of`、`acked`、`alerts_attached`、`recovered`、人工操作……） | 不通知 |
 
   `child_linked` 不通知 = 父事件只 page 一次。`possible_root_of` 不通知：后开出的上游事件
   自己的 `opened` 已经通知过它的 owner，再发是重复（对 Colin 确认的表的补充说明）。

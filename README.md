@@ -336,6 +336,7 @@ database as the alerts.
 | `POST /incidents/{id}/reopen` | Reopen a resolved incident by hand (locks it) |
 | `POST /incidents/{id}/split` | Move some members into a new incident (locks both) |
 | `POST /incidents/{id}/link` | Confirm a suspected root cause: put this group under another incident |
+| `POST /incidents/{id}/unlink` | Take a child out of its group so it stands on its own again |
 | `GET /incidents/{id}/rca` | A Markdown RCA draft built from the incident's recorded data |
 
 A *member* is one alert identity: one source and one full label set. The detail view lists
@@ -385,6 +386,20 @@ whether the dependency graph agrees (linking against the graph is allowed: peopl
 than the graph). From then on they are children, so their escalations no longer page. Only a
 group root can be linked, and only under another root; both must be open (`409` otherwise).
 
+**Undoing a link.** If an incident turns out to be a separate problem, take it out of its
+group, whether the engine linked it from the dependency graph or a person did:
+
+```
+curl -X POST http://localhost:8000/incidents/2/unlink \
+  -H 'Content-Type: application/json' -d '{"actor": "colin", "comment": "its own bad deploy"}'
+```
+
+It becomes a root of its own again and stays locked, so the engine will not link it back
+(the engine only links incidents when they open). Only that incident moves; the others in the
+group stay where they are. Both timelines record who did it, its team gets a ticket because it
+is now theirs, and its later escalations notify normally. The former parent no longer waits
+for it before closing. Only an open child can be unlinked (`409` otherwise).
+
 **RCA draft.** `GET /incidents/{id}/rca` returns Markdown built from a template, without an
 LLM. Every line comes from recorded data: a summary (severity, opened, acknowledged,
 resolved, duration), the impact (members, sources, downstream incidents), the timeline, the
@@ -421,6 +436,7 @@ ticket, and P4 is an informational message.
 | Recovered while acked | A ticket to the owning team, naming who acked it, asking them to confirm and resolve. |
 | Resolved | An informational message to every team that was notified. |
 | A more upstream incident opened later | An informational message asking the group root's team to confirm the suspected root cause. |
+| A child unlinked from its group by a person | Always a ticket to the child's own team, whatever its severity and even if it is flapping: its escalations were muted while it was a child, so the team must learn it is now theirs. |
 
 Suppressed notifications are counted by reason, so muting is always visible.
 
@@ -504,7 +520,8 @@ Open http://localhost:8000/demo in a browser while the service runs. From there 
   correlation queue, suppressions by reason and the notification feed, refreshed every second;
 - click an incident to see its timeline and members, and act on it as the name in
   "Acting as", with an optional comment that appears in the timeline: ack, resolve, reopen, show the RCA draft, link the group under another root
-  (the suspected upstream root is preselected), or tick members and split them out.
+  (the suspected upstream root is preselected), unlink a child from its group, or tick members
+  and split them out.
 
 A good live run: `cascade-reversed` gives three separate incidents with "may be the upstream
 root cause" notes; open the `gateway` and `checkout-api` incidents and link each under
