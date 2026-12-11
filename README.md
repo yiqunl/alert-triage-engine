@@ -591,3 +591,29 @@ python -m alert_triage.generators export storm -o storm.jsonl
 - `export` writes a scenario to a JSONL file: a header line, then one line per request with
   times in seconds from the start. `send` and `report` accept such a file in place of a
   scenario name, so you can edit a scenario and replay it.
+
+## Limitations and the production path
+
+This is a single process on SQLite on purpose: zero setup, reproducible, and scenario tests
+that run in milliseconds. [docs/production.md](docs/production.md) covers what a production
+deployment would change. It is in Chinese for now and will be translated before submission.
+
+- **Dead man's switch.** The engine cannot report its own death. An always-firing heartbeat
+  alert (Prometheus' `Watchdog`) should travel the whole pipeline and check in with an
+  external heartbeat service, which pages through a separate channel when check-ins stop.
+  `/health` complements this but only proves the process answers HTTP. Not implemented.
+- **Scaling.** Ingest is stateless and can run behind a load balancer once replicas share a
+  database. Correlation is sharded by fingerprint so that one fingerprint has exactly one
+  processor; linking across fingerprints (cascades) becomes a separate serialized step.
+  SQLite gives way to Postgres with daily partitions of the alerts table and a retention
+  period; all SQL lives in `storage/`, so only that layer changes.
+- **Three red lines** when moving to Postgres and several replicas: idempotency stays a
+  database constraint (`UNIQUE` + `ON CONFLICT`), never check-then-insert; one fingerprint has
+  one processor at a time; and every state change is committed together with its record
+  (alert outcome with incident and timeline, notification records with the notify cursor),
+  which is what conservation rests on.
+- **Known limitations.** No authentication on any endpoint. Notifications go only to the log
+  and a file, at most once if the process dies between commit and write. The suspected root
+  is judged by service, so a symptom such as an SLO burn alert can be suggested as a root
+  (`cascade-storm` shows this). The dependency graph is a static file. In-memory counters
+  reset on restart. The alerts table has no retention.
