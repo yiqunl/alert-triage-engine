@@ -1,0 +1,23 @@
+# 一键启动：docker compose up --build，服务在 http://localhost:8000
+services:
+  alert-triage:
+    build: .
+    image: alert-triage:local
+    ports:
+      - "8000:8000"
+    volumes:
+      # 数据库和通知输出放在命名卷里：SQLite 的 WAL 依赖共享内存和文件锁，
+      # 挂本机目录在 Windows / macOS 上要经过一层文件共享，不可靠。
+      - alert-triage-data:/data
+      # 规则只读挂进来：在本机改规则文件，再调 POST /rules/<name>/reload 就生效，不用重新打包
+      - ./rules:/app/rules:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  alert-triage-data:

@@ -233,7 +233,8 @@ design-journal 里记了一条"这个模块最大的取舍是什么"。四项缺
 pip install -e ".[dev]"     # 安装
 pytest                      # 全部测试
 pytest tests/unit           # 快速单元测试
-docker compose up           # 启动服务
+docker compose up --build -d  # 启动服务（数据在命名卷 alert-triage-data）
+docker compose run --rm alert-triage pytest   # 在容器里跑测试
 python -m alert_triage.generators list                  # 场景列表
 python -m alert_triage.generators report <场景>          # 进程内回放并打印事件时间线
 python -m alert_triage.generators send <场景> --to URL --speed 20   # 发给正在跑的服务
