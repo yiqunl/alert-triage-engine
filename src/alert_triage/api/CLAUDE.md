@@ -14,6 +14,7 @@
   | `POST /incidents/{id}/split` | 拆分（A2） |
   | `POST /incidents/{id}/link` | 人工挂接，确认疑似根因（A3） |
   | `POST /incidents/{id}/unlink` | 解除挂接：子事件移出，重新独立（U1） |
+  | `POST /incidents/{id}/comment` | 单独评论，不伴随任何操作（C1） |
   | `GET /incidents/{id}/rca` | RCA 草稿，模板生成，不调大模型（A4） |
   | `GET /notifications?limit=` | 最近的通知决定（发出和抑制），新的在前；演示页面的通知流用（demo D1） |
 - 人工操作的请求体都带 `actor`（1–100 字符），记进时间线；可选的 `comment`（去首尾空白后
@@ -62,6 +63,10 @@
   父事件 `child_unlinked`，同一事务，都带操作人和 comment。通知：`unlinked_from` 固定 ticket 给子事件
   自己的团队（不看级别、不受 flapping 抑制，Colin 的决定），`child_unlinked` 不通知。
   拒绝：不是子事件、已关闭 409；不存在 404；请求体不对 422。
+- C1：单独评论（Colin 决定加上，2026-12-11）。`POST /incidents/{id}/comment`，请求体 `actor` + `comment`
+  （必填，去首尾空白后不能为空，最多 1000 字符）。`IncidentService.comment()` 只追加一条 `commented` 时间线
+  （`detail.comment`），不改事件：任何状态都可以，不加锁（锁表达归属和状态是人定的，评论两样都没改），
+  不通知。操作带 comment 的用法保留：两种都可以。RCA 时间线里照常列出。
 
 ## 不做
 
@@ -84,3 +89,5 @@
   疑似根因和人工挂接、拆分两边都有线索；没有线索时明说；表格里的 `|` 和换行被转义；只读；404
 - 解除挂接：只移出这一个、重新成为根并加锁、两边时间线和 comment、团队收到 ticket、之后的升级照常通知、
   引擎不会挂回去、父事件不再等它关闭、人工挂接也能解除；409（根、已关闭）且什么都不改；404；422
+- 单独评论：一条 `commented`、带操作人和时间、去首尾空白；不改事件、不加锁（引擎照常恢复它）；open / ack / resolved
+  都可以；多条按顺序；不通知；RCA 里有；404；六种 422 且什么都不加；1000 字符可以

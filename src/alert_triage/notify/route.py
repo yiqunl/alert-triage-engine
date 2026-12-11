@@ -113,6 +113,6 @@ def route(
         return Notify(INFO, owner, f"{name}: INC-{entry.detail['incident']} on {entry.detail['service']} "
                                    f"may be the upstream root cause; please confirm")
 
-    # 其余（acked、alerts_attached、recovered、child_linked、child_unlinked、possible_root_of、人工操作……）不通知。
+    # 其余（acked、alerts_attached、recovered、child_linked、child_unlinked、commented、possible_root_of、人工操作……）不通知。
     # child_linked：父事件只 page 一次；possible_root_of：新事件的 opened 已经通知过它的 owner。
     return None

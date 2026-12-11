@@ -330,6 +330,16 @@ class IncidentService:
     # 每个人工操作都可以带一条操作人写的 comment，记在这次操作的时间线条目里（detail.comment）。
     # 规范化（去空白、空的当没写、长度上限）在接入边界（api）做，这里收到的要么是 None，要么是有内容的文本。
 
+    def comment(self, incident: Incident, *, actor: str, now: datetime, comment: str) -> TimelineEntry:
+        """单独的一条评论：只追加时间线，不改事件。
+
+        任何状态都可以评论（关闭后补复盘记录也常见）。不加 manual_lock：锁表达"归属和状态是人定的"
+        （根目录第 14 条），评论两样都没改。不通知（路由表）。
+        """
+        entry = TimelineEntry(at=now, kind=m.COMMENTED, actor=actor, detail={"comment": comment})
+        self._repo.append(incident.id, entry)
+        return entry
+
     def ack(self, incident: Incident, *, actor: str, now: datetime, comment: str | None = None) -> Incident:
         updated = replace(_transition(incident, "ack"), acked_at=now, manual_lock=True)
         self._repo.update(updated, TimelineEntry(at=now, kind=m.ACKED, actor=actor, detail=_noted({}, comment)))
