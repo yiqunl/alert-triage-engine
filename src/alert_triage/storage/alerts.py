@@ -314,6 +314,23 @@ class AlertRepository:
         return [{"source": r["source"], "label_hash": r["label_hash"], "status": r["status"],
                  "labels": json.loads(r["labels"]), "alerts": r["alerts"]} for r in rows]
 
+    def incident_summary(self, incident_id: int) -> dict:
+        """RCA 草稿用：事件的告警条数、投递次数（含重复投递）、成员数、来源、最早的 startsAt。"""
+        row = self._conn.execute(
+            """
+            SELECT COUNT(*) AS alerts, COALESCE(SUM(delivery_count), 0) AS deliveries,
+                   COUNT(DISTINCT source || ' ' || label_hash) AS members,
+                   MIN(starts_at) AS first_starts_at
+              FROM alerts WHERE incident_id = ?
+            """,
+            (incident_id,),
+        ).fetchone()
+        sources = [r[0] for r in self._conn.execute(
+            "SELECT DISTINCT source FROM alerts WHERE incident_id = ? ORDER BY source", (incident_id,))]
+        return {"alerts": row["alerts"], "deliveries": row["deliveries"], "members": row["members"],
+                "sources": sources,
+                "first_starts_at": datetime.fromisoformat(row["first_starts_at"]) if row["first_starts_at"] else None}
+
     def move_members(self, from_incident: int, to_incident: int, members: set[tuple[str, str]]) -> int:
         """拆分：把这些成员已归入 from_incident 的告警改归 to_incident，返回移动的条数。
         守恒不变：告警仍是"归入事件"，只是换了事件。"""

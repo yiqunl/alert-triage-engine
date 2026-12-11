@@ -35,7 +35,8 @@
 
 ## 不做（这一轮）
 
-- RCA 草稿：之后的增量再做。拆分（`split()`）和手动操作的 HTTP 接口已在 api 模块完成。
+- RCA 草稿已完成：`rca.py`（模板，纯函数），接口在 api 模块（A4）。拆分（`split()`）和手动操作的
+  HTTP 接口也在 api 模块完成。
 - 父子事件（二级关联）：字段先留好（`parent_id`），挂接逻辑在 correlate。
 - 不写 SQL：所有 SQL 在 `storage/incidents.py`（根目录第 11 条）。
 - 不发通知（notify），不判断告警是否该开事件（correlate）。

@@ -2,7 +2,7 @@
 
 - 查询：列表、详情（时间线、成员、子事件、通知）。
 - 人工操作：ack、resolve、手动重开、拆分、人工挂接（根目录第 14 条：设 manual_lock，时间线记操作人）。
-  RCA 草稿在后续增量里加。
+- RCA 草稿：Markdown，模板生成（incidents/rca.py）。
 
 演示用，没有鉴权：操作人取请求体里的 actor。生产环境必须加鉴权（README 已写明）。
 和接入、关联在同一个事件循环线程、共用同一个连接：接口是 async 的，同步执行，不会和关联交错。
@@ -11,10 +11,12 @@
 from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from alert_triage.incidents import model as m
 from alert_triage.incidents.model import Incident
+from alert_triage.incidents.rca import RcaInput, draft
 
 router = APIRouter()
 STATUSES = ("open", "ack", "resolved")
@@ -140,3 +142,20 @@ async def link(request: Request, incident_id: int, body: LinkAction):
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
     return {"incident": _incident(linked), "parent": _incident(state.incidents.get(parent.id))}
+
+
+@router.get("/incidents/{incident_id}/rca", response_class=PlainTextResponse)
+async def rca(request: Request, incident_id: int):
+    """RCA 草稿（Markdown）。随时可以取：没关闭的事件也能看到到目前为止的草稿。"""
+    state = request.app.state
+    incident = _get(request, incident_id)
+    text = draft(RcaInput(
+        incident=incident,
+        timeline=state.incidents.timeline(incident_id),
+        summary=state.repo.incident_summary(incident_id),
+        members=state.repo.members(incident_id),
+        children=state.incidents.children(incident_id),
+        notifications=state.notifications.for_incident(incident_id),
+        now=state.clock.now(),
+    ))
+    return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
