@@ -1,0 +1,46 @@
+# generators 模块
+
+场景生成器：用合成数据模拟 on-call 的典型问题，驱动整条链路；场景测试和 demo 都用它。
+
+## 设计（Colin 采纳的四条推荐）
+
+- **场景 = 相对时间的请求列表**（`scenario.py`）：`Scenario(name, description, steps, until)`，
+  `Step(at, format, source, alerts)`，`SyntheticAlert(status, labels, starts, ends, summary)`。
+  时间全是相对场景开始的偏移量，回放时 `render_body(step, start)` 才渲染成
+  Alertmanager webhook 或 generic 的请求体。`until` 是回放要推进到的时刻，所有窗口都已走完。
+- **生成器是带种子的纯函数**：同样的参数每次输出完全一样的场景。
+- **场景测试在进程内走完整 HTTP 链路**（`replay.py` 的 `Replayer`）：按 `Step.at` 推进假时钟，
+  请求发给真实的接入接口，然后把关联跑到没有积压；两个请求之间每 30 秒推进一次时钟再跑关联
+  （`SETTLE_EVERY`），让 tick 推进静默期、hold、flapping。Replayer 只接收"发请求"和
+  "跑一片关联"两个函数，不依赖具体客户端。
+- **Demo**：现场只实时演示 storm 和 cascade（发给真正在跑的服务，几秒见结果）；
+  flapping 要 90 分钟，用进程内回放 + 打印报告。不做加速时钟。
+- **录制与回放**（G3）：场景可导出成 JSONL 文件再读回来回放；不录真实服务收到的流量。
+- **slow-burn 放到 burnrate 模块**：它的输入是指标样本，不是告警。
+
+## 场景
+
+- `storm`（G1）：一个服务的 500 个 pod 在 90 秒内报同一个告警，Alertmanager 每组 100 条；
+  每个 webhook 有 30% 概率 30 秒后被原样重发；20 分钟后全部恢复（resolved 也可能重发）。
+- `flapping`、`cascade`：G2。
+
+## 增量
+
+- G1：模型、进程内回放、storm 生成器 + 场景测试
+- G2：flapping、cascade 生成器 + 场景测试
+- G3：JSONL 导出 / 读取、发给真实服务的发送器、最小命令行入口
+  （`python -m alert_triage.generators run storm --to http://localhost:8000` 或 `--report`）
+
+## 不做
+
+- 不写 SQL、不直接调关联引擎：一切经由 HTTP 接入，场景测的是交付的整条路径。
+- 不加入真实数据：服务名、pod 名都是编的，不含 IP（有测试检查）。
+
+## 必测边界
+
+- 生成器确定性：同种子相同、不同种子不同
+- 形状：pod 数、每组不超过 batch_size、firing 不早于故障开始发出、每个 pod 都恢复
+- 渲染：Alertmanager 的"未结束"写法；generic 的 firing 用开始时间、resolved 用结束时间
+- 场景测试：中途（落库后、关联前）和结束时守恒都成立；结束时待定为 0
+- storm：只开 1 个事件；重复数 = 按幂等键独立算出的值；队列里最多 1 个指纹；
+  最后一个 pod 恢复后静默满 5 分钟关闭

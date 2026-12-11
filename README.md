@@ -286,4 +286,17 @@ database as the alerts.
 
 ## Scenarios
 
-_Coming soon: storm, flapping, slow burn, cascade._
+Scenario generators produce synthetic alert traffic for the classic on-call problems. A
+scenario is a list of requests, each at an offset from the start, so the same scenario can
+be replayed from any moment. Generators are seeded and deterministic.
+
+Scenario tests in `tests/scenario/` replay each one through the real service: HTTP ingest,
+idempotency, fingerprinting, correlation and incidents. Only the clock is fake, so a
+30-minute scenario finishes in milliseconds and always gives the same result. Every test
+checks the conservation equation in the middle of the scenario and at the end.
+
+| Scenario | What happens | Expected result |
+|---|---|---|
+| `storm` | 500 pods of one service fire the same alert within 90 seconds through Alertmanager; some webhooks are delivered twice; all pods recover after 20 minutes | One incident. Every redelivery counts as a duplicate. The incident closes 5 minutes after the last pod recovers. Nothing is pending at the end. |
+
+_Coming soon: flapping and cascade. The slow-burn scenario comes with the burn-rate module._

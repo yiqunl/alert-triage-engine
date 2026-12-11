@@ -226,6 +226,14 @@
 - **建议**：Colin 决定和 ack / 拆分 / 手动重开的接口一起做，不放进 correlate。
 - **结果**：做法已约定（挂接整组、保持一层、加 `manual_lock`、两边记操作人），在 api 模块实现。
 
+### 23. 场景生成器的四个取舍（2026-12-11）
+
+- **背景**：AI 给出 generators 模块的四条推荐：场景测试在进程内走完整 HTTP 链路；
+  现场只实时演示 storm 和 cascade，flapping 用报告展示，不做加速时钟；场景可导出成 JSONL 再回放；
+  slow-burn 放到 burnrate 模块。
+- **建议**：Colin 全部采纳。
+- **结果**：拆成 G1（模型、回放、storm）、G2（flapping、cascade）、G3（JSONL、发送器、命令行）三个增量。
+
 ---
 
 ## AI 的错误
