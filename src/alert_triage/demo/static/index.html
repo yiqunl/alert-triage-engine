@@ -298,6 +298,12 @@ function renderIncidents(incidents) {
   const ordered = [];
   for (const root of roots) { ordered.push(root); ordered.push(...childrenOf(root.id)); }
   ordered.push(...orphans);
+  // Group 列：子事件写挂在谁下面，有子事件的根写挂了几个，其余是独立事件
+  const group = (i) => {
+    if (i.parent_id !== null) return `child of INC-${i.parent_id}`;
+    const n = incidents.filter((c) => c.parent_id === i.id).length;
+    return n ? `root of ${n}` : "standalone";
+  };
   const row = (i) => `
     <tr data-id="${i.id}" class="${i.id === selected ? "selected" : ""}">
       <td class="${i.parent_id !== null ? "child" : ""}">${i.parent_id !== null ? "↳ " : ""}<b>${esc(i.display_id)}</b></td>
@@ -308,7 +314,7 @@ function renderIncidents(incidents) {
         ${i.manual_lock ? '<span class="tag">locked</span>' : ""}
         ${i.flapping ? '<span class="tag">flapping</span>' : ""}
         ${i.recovered_at && i.status !== "resolved" ? '<span class="tag">recovered</span>' : ""}</td>
-      <td>${i.parent_id !== null ? `child of INC-${i.parent_id}` : ""}</td>
+      <td>${group(i)}</td>
       <td>${clock(i.opened_at)}</td>
     </tr>`;
   $("incidents").innerHTML = `<table>

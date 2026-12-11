@@ -119,3 +119,10 @@ def test_recent_notifications_newest_first_with_limit(client):
 @pytest.mark.parametrize("limit", ["0", "1001"])
 def test_bad_notification_limit_is_422(client, limit):
     assert client.get(f"/notifications?limit={limit}").status_code == 422
+
+
+def test_group_column_covers_children_roots_and_standalone_incidents(client):
+    """Group 列三种情况都有文字，不留空白（页面的 JavaScript 没有自动化测试，这里只查文案在）。"""
+    page = client.get("/demo").text
+    for text in ("child of INC-", "root of ${n}", '"standalone"'):
+        assert text in page
