@@ -47,6 +47,10 @@ def test_storm_produces_one_incident_and_loses_nothing(harness):
     quiet = datetime.fromisoformat(incident["resolved_at"]) - datetime.fromisoformat(incident["recovered_at"])
     assert QUIET <= quiet < QUIET + SETTLE_EVERY
 
+    # 通知：500 个 pod 的风暴只 page 一次，恢复后发一条 info 收尾
+    assert harness.sent() == [(incident["id"], "opened", "page", ("payments",)),
+                              (incident["id"], "resolved", "info", ("payments",))]
+
     # 守恒：一条不少，时钟推进过所有窗口后待定为 0
     assert harness.health()["conservation"] == {
         "received": received, "rejected": 0, "duplicate": duplicates, "suppressed": 0,

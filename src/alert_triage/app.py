@@ -6,6 +6,7 @@
 - 关联规则文件取环境变量 ALERT_TRIAGE_CORRELATE_RULES，默认 rules/correlate.toml。
 - 依赖图文件取环境变量 ALERT_TRIAGE_DEPENDENCIES，默认 rules/dependencies.toml。
 - 团队归属文件取环境变量 ALERT_TRIAGE_TEAMS，默认 rules/teams.toml。
+- 通知输出文件（JSONL）取环境变量 ALERT_TRIAGE_NOTIFICATIONS；不设就只记表和日志。
 
 关联在后台循环里进行（correlate/runner.py），和接入在同一个事件循环线程、共用同一个连接。
 correlate_interval 是队列空闲时的轮询间隔（秒）；测试传 None 关掉后台循环，直接调用
@@ -25,11 +26,13 @@ from alert_triage.correlate.rules import RuleBook as CorrelateRuleBook
 from alert_triage.correlate.runner import CorrelationRunner
 from alert_triage.fingerprint.rules import RuleBook as FingerprintRuleBook
 from alert_triage.ingest.rate import IngestRate
+from alert_triage.notify.notifier import Notifier
 from alert_triage.notify.teams import RuleBook as TeamsRuleBook
 from alert_triage.ingest.routes import build_router as build_ingest_router
 from alert_triage.rule_routes import router as rule_router
 from alert_triage.rulebase import summarize
 from alert_triage.storage.alerts import CONSERVATION_PARTS, AlertRepository
+from alert_triage.storage.notifications import NotificationRepository
 from alert_triage.storage.rules import RuleHistoryRepository
 from alert_triage.storage.sqlite import connect
 
@@ -41,6 +44,7 @@ def create_app(
     correlate_rules_path: str | None = None,
     dependencies_path: str | None = None,
     teams_path: str | None = None,
+    notifications_path: str | None = None,
     correlate_interval: float | None = 0.2,
 ) -> FastAPI:
     db_path = db_path or os.environ.get("ALERT_TRIAGE_DB", "alert_triage.db")
@@ -52,6 +56,7 @@ def create_app(
         "ALERT_TRIAGE_DEPENDENCIES", "rules/dependencies.toml"
     )
     teams_path = teams_path or os.environ.get("ALERT_TRIAGE_TEAMS", "rules/teams.toml")
+    notifications_path = notifications_path or os.environ.get("ALERT_TRIAGE_NOTIFICATIONS")
     clock = clock or SystemClock()
     # 规则在这里加载而不是在 lifespan 里：文件不合法（含版本号违规）时立刻失败，
     # 服务不会带着坏规则启动。对照版本历史要读库，这里单独开一个连接，用完就关。
@@ -75,7 +80,9 @@ def create_app(
         engine = CorrelationEngine(conn, rulebooks, clock)
         engine.recover()  # 上次没处理完的告警（崩溃、停机）重新入队
         app.state.engine = engine
-        app.state.runner = CorrelationRunner(engine, clock)
+        notifier = Notifier(conn, rulebooks["teams"], clock, notifications_path)
+        app.state.notifications = NotificationRepository(conn)
+        app.state.runner = CorrelationRunner(engine, notifier, clock)
         task = None
         if correlate_interval is not None:
             task = asyncio.create_task(app.state.runner.run(correlate_interval))
@@ -117,6 +124,11 @@ def create_app(
                 "suppressed_by_reason": repo.suppressed_by_reason(),
             },
             "conservation": conservation,
+            "notify": {
+                "sent_by_level": state.notifications.sent_by_level(),
+                # 被降噪规则抑制的通知，按原因（根目录第 5 条：抑制始终可见）
+                "suppressed_by_reason": state.notifications.suppressed_by_reason(),
+            },
             "ingest": repo.counters_by_source(),
             "fingerprint_rules": summarize(request.app.state.rulebooks["fingerprint"].rules),
             "correlate_rules": summarize(request.app.state.rulebooks["correlate"].rules),

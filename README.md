@@ -308,6 +308,20 @@ ticket, and P4 is an informational message.
 
 Suppressed notifications are counted by reason, so muting is always visible.
 
+Every decision is stored in the `notifications` table with the team and the version of the
+teams file at that moment, so history stays accurate after the file changes. `GET /health`
+shows `notify.sent_by_level` and `notify.suppressed_by_reason`. Sent notifications are also
+logged and, if `ALERT_TRIAGE_NOTIFICATIONS` is set, appended to that file as JSON lines:
+
+```json
+{"at": "...", "incident": "INC-1", "level": "page", "teams": ["payments"], "kind": "opened", "message": "INC-1 orders-db ReplicationLagHigh P1 opened"}
+```
+
+The notifier reads the incident timeline in order and keeps its position in the database,
+in the same transaction as the notifications it records. After a crash it continues where it
+stopped: no change is notified twice and none is missed. `python -m alert_triage.generators
+report <scenario>` prints the notifications of each scenario.
+
 ### Teams
 
 Notifications go to teams, not people. Who in a team gets woken up, rotations and swaps belong

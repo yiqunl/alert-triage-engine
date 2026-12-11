@@ -152,6 +152,19 @@ class IncidentRepository:
         row = self._conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
         return _to_incident(row) if row else None
 
+    def timeline_after(self, after_id: int, limit: int) -> list[tuple[int, int, TimelineEntry]]:
+        """按 id 顺序取 after_id 之后的时间线条目：(条目 id, 事件 id, 条目)。通知器当发件箱读。"""
+        rows = self._conn.execute(
+            "SELECT id, incident_id, at, kind, actor, detail FROM incident_timeline"
+            " WHERE id > ? ORDER BY id LIMIT ?",
+            (after_id, limit),
+        ).fetchall()
+        return [
+            (r["id"], r["incident_id"], TimelineEntry(
+                at=from_db_time(r["at"]), kind=r["kind"], actor=r["actor"], detail=json.loads(r["detail"])))
+            for r in rows
+        ]
+
     def timeline(self, incident_id: int) -> list[TimelineEntry]:
         rows = self._conn.execute(
             "SELECT at, kind, actor, detail FROM incident_timeline WHERE incident_id = ? ORDER BY id",

@@ -16,6 +16,7 @@ from alert_triage.generators.scenario import Scenario
 from alert_triage.incidents.model import Incident, TimelineEntry
 from alert_triage.storage.alerts import CONSERVATION_PARTS, AlertRepository
 from alert_triage.storage.incidents import IncidentRepository
+from alert_triage.storage.notifications import NotificationRecord, NotificationRepository
 from alert_triage.storage.sqlite import connect
 
 START = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)  # 报告只显示相对时间，起点取多少都一样
@@ -49,16 +50,19 @@ def report(scenario: Scenario, full: bool = False) -> str:
         db_path = str(Path(tmp) / "report.db")
         replay(scenario, db_path)
         with closing(connect(db_path)) as conn:
-            incidents = IncidentRepository(conn)
+            incidents, notifications = IncidentRepository(conn), NotificationRepository(conn)
             lines = [f"scenario {scenario.name}: {scenario.description}",
                      f"{len(scenario.steps)} requests, replayed to +{scenario.until}", ""]
             for incident in incidents.all():
-                lines += _incident(incident, incidents.timeline(incident.id), full)
+                lines += _incident(incident, incidents.timeline(incident.id),
+                                   notifications.for_incident(incident.id), full)
+            lines.append(_notifications(notifications))
             lines.append(_conservation(AlertRepository(conn).conservation()))
     return "\n".join(lines)
 
 
-def _incident(incident: Incident, timeline: list[TimelineEntry], full: bool) -> list[str]:
+def _incident(incident: Incident, timeline: list[TimelineEntry], sent: list[NotificationRecord],
+              full: bool) -> list[str]:
     head = f"{incident.display_id} {incident.service} {incident.alertname} {incident.severity} {incident.status}"
     if incident.parent_id is not None:
         head += f" (child of INC-{incident.parent_id})"
@@ -67,7 +71,15 @@ def _incident(incident: Incident, timeline: list[TimelineEntry], full: bool) -> 
     lines = [head]
     lines += [f"  {_offset(entry.at - START)} {entry.kind}" for entry in timeline
               if full or entry.kind not in NOISY]
+    lines += [f"  {_offset(n.at - START)} >> {n.level} to {', '.join(n.teams)}: {n.message}"
+              for n in sent if n.outcome == "sent"]
     return lines + [""]
+
+
+def _notifications(notifications: NotificationRepository) -> str:
+    sent = ", ".join(f"{level} {n}" for level, n in notifications.sent_by_level().items()) or "none"
+    suppressed = ", ".join(f"{reason} {n}" for reason, n in notifications.suppressed_by_reason().items()) or "none"
+    return f"notifications sent: {sent}; suppressed: {suppressed}"
 
 
 def _offset(delta: timedelta) -> str:

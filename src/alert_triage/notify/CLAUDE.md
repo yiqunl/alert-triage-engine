@@ -32,6 +32,16 @@
   团队归属 `rules/teams.toml`（`teams.py`）：`[teams]` 下每个团队列出它的服务；没有归属的服务
   落到 `fallback_team`（必须是已定义的团队）；一个服务只属于一个团队。当作只有一条"规则"
   （id `teams`）的 RuleBook：版本号保护、`POST /rules/teams/reload`、/health 展示与其他规则文件共用。
+- **N2 实现**（`notifier.py`、`storage/notifications.py`）：
+  - 表 `notifications`：每个"发出"或"抑制"的决定一行，`timeline_id` 唯一（同一条变化不通知两次），
+    记下收件团队和团队文件版本（第 13 条）。`notify_cursor` 只有一行，记读到哪条时间线。
+  - `Notifier.run()`：读游标之后最多 `BATCH`（500）条，逐条取事件当前状态、调 `route()`；
+    `resolved` 时传入之前通知过的团队，`awaiting_manual_resolve` 时传入最近 ack 的人。
+    整批写记录 + 推进游标是**一个事务**；提交后才写 JSONL 文件（`ALERT_TRIAGE_NOTIFICATIONS`）
+    和日志。表是真相，文件是输出：提交后、写文件前崩溃，文件会少几行。
+  - 在 `runner.step()` 里跑，drain、tick 之后；出错记 `errors`、不让循环停下，下一片重做同一批。
+    还有积压时 step 返回 True，循环不等待。
+  - `/health` 的 `notify`：`sent_by_level`、`suppressed_by_reason`。`report` 命令列出每个事件的通知。
 - **两个增量**：N1 团队归属 + 路由纯函数；N2 通知器（游标、`notifications` 表、JSONL 文件、
   接进 runner、/health 计数）+ 场景测试补通知断言 + `report` 输出通知。
 
@@ -48,5 +58,10 @@
 - flapping：标记发 info、持续提醒按事件级别、子事件 info
 - 待人工确认关闭：ticket 给 owner 团队，消息里有 ack 的人
 - resolved：给通知过的团队，没通知过不发；不通知的条目返回 None（不是抑制）
+- 通知器：没有新条目什么都不做；每条时间线只处理一次（游标）；不需要通知的只推进游标；
+  批中途失败什么都不留、重试后完整；重启后从游标继续；积压分批；文件只写发出的通知
+- 场景：storm 只 page 一次；cascade 根因 page、子事件 info 给各自团队；反序 cascade 三次 page
+  （不换根的代价）；flapping 只有开、标记、提醒、关闭四条，其余按原因抑制；
+  slow-burn 先 ticket 后 page；症状挂到根因下后升级被抑制
 - 团队归属：没有归属的服务落到兜底团队；每一种非法文件（未知 / 缺少字段、版本号、团队表为空、
   兜底团队不存在、服务属于两个团队、服务列表重复 / 为空 / 不是列表）；服务顺序不算改内容

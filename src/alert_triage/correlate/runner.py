@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 
 from alert_triage.clock import Clock
 from alert_triage.correlate.engine import CorrelationEngine
+from alert_triage.notify.notifier import Notifier
 
 DRAIN_BUDGET = 100                 # 每一片最多处理的指纹数，之后让出事件循环
 TICK_EVERY = timedelta(seconds=1)  # tick() 的间隔：hold、静默期、flapping 都是分钟级，1 秒足够精确
@@ -24,15 +25,17 @@ log = logging.getLogger(__name__)
 
 
 class CorrelationRunner:
-    def __init__(self, engine: CorrelationEngine, clock: Clock) -> None:
+    def __init__(self, engine: CorrelationEngine, notifier: Notifier, clock: Clock) -> None:
         self.engine = engine
+        self.notifier = notifier
         self._clock = clock
         self.errors = 0  # 处理失败的次数（/health 自监控）
         self._last_tick: datetime | None = None
 
     def step(self) -> bool:
-        """跑一片：drain 最多 DRAIN_BUDGET 个指纹；距上次 tick 满 TICK_EVERY 就 tick 一次。
-        出错只记日志和计数，不往外抛。返回队列里是否还有积压。测试直接调用它，不跑后台循环。"""
+        """跑一片：drain 最多 DRAIN_BUDGET 个指纹；距上次 tick 满 TICK_EVERY 就 tick 一次；
+        再把这些变化交给通知器（时间线当发件箱）。
+        出错只记日志和计数，不往外抛。返回是否还有积压。测试直接调用它，不跑后台循环。"""
         try:
             self.engine.drain(max_fingerprints=DRAIN_BUDGET)
         except Exception:
@@ -47,7 +50,14 @@ class CorrelationRunner:
             except Exception:
                 self.errors += 1
                 log.exception("correlate: tick failed; it will run again on the next step")
-        return self.engine.queue_depth > 0
+
+        notify_backlog = False
+        try:
+            notify_backlog = self.notifier.run()
+        except Exception:
+            self.errors += 1
+            log.exception("notify: failed; the same timeline entries are retried on the next step")
+        return self.engine.queue_depth > 0 or notify_backlog
 
     async def run(self, interval: float) -> None:
         """后台循环，直到被取消。有积压时只让出一次事件循环就继续，没有积压时等 interval 秒。"""
