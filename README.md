@@ -532,7 +532,8 @@ Open http://localhost:8000/demo in a browser while the service runs. From there 
 - run `storm`, `cascade`, `cascade-reversed`, `cascade-storm` or `slow-burn` at a chosen speed (default 20x); each
   scenario says what it tests and what to look for on the page;
 - send a single alert through a small form (generic format, source `demo-form`);
-- watch the incidents (children indented under their root), the conservation equation, the
+- watch the incidents (children indented under their root; the Group column says `child of INC-x`,
+  `root of N` or `standalone`), the conservation equation, the
   correlation queue, suppressions by reason and the notification feed, refreshed every second;
 - click an incident to see its timeline and members, and act on it as the name in
   "Acting as": add a comment on its own, or send it with the next action (ack, resolve, reopen, show the RCA draft, link the group under another root

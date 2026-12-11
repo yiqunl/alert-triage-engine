@@ -36,6 +36,8 @@
 - 场景说明（Colin 要求，给评审看）：每个场景下面两行，"Tests"（测的是哪条设计）和 "Look for"（在页面上看哪里），
   在 `routes.py` 的 `PURPOSES` 里，由 `/demo/scenarios` 一起返回。每一句都和 `tests/scenario` 的断言核对过，
   不能比引擎实际做的多（反序级联写明三个事件各 page 一次）。列表下面一行说明 flapping 为什么不在这里、怎么看。
+- Group 列（Colin 要求）：子事件 "child of INC-x"、有子事件的根 "root of N"、其余 "standalone"，不留空白。
+  N 按列表里拿到的事件数（`GET /incidents` 默认最新 100 个）；演示的数据量下就是全部。
 - U1 解除挂接：子事件详情里一个 "Unlink from INC-x" 按钮（api U1）。
 - R1 清空演示数据（Colin 决定加上，2026-12-11）：`POST /demo/reset`，请求体 `actor`。
   - 开关 `ALERT_TRIAGE_DEMO_RESET`（1 / true / yes），默认关闭：关着时接口 404、按钮不显示
