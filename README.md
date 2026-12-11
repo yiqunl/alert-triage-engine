@@ -303,3 +303,23 @@ checks the conservation equation in the middle of the scenario and at the end.
 | `cascade-reversed` | The same failure, but `gateway` reports first and `orders-db` last | No re-rooting: three separate incidents. The earlier downstream incidents note a suspected upstream root, and `orders-db` notes which incidents it may be the root of. |
 
 The slow-burn scenario comes with the burn-rate module.
+
+### Running scenarios yourself
+
+```bash
+python -m alert_triage.generators list
+python -m alert_triage.generators report flapping            # replay in-process, print the timeline
+python -m alert_triage.generators send cascade --to http://localhost:8000 --speed 20
+python -m alert_triage.generators export storm -o storm.jsonl
+```
+
+- `report` replays a scenario in-process with a fake clock and prints each incident's
+  timeline and the conservation equation. It needs the dev dependencies
+  (`pip install -e ".[dev]"`). `--full` shows every timeline entry.
+- `send` posts a scenario to a running service in real time. `--speed 20` compresses the
+  scenario 20 times. The service's own windows are not compressed: incidents still close 5
+  minutes after recovery. A 90-minute flapping scenario is therefore shown with `report`, not
+  `send`.
+- `export` writes a scenario to a JSONL file: a header line, then one line per request with
+  times in seconds from the start. `send` and `report` accept such a file in place of a
+  scenario name, so you can edit a scenario and replay it.

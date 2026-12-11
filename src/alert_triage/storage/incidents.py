@@ -143,6 +143,11 @@ class IncidentRepository:
         rows = self._conn.execute("SELECT * FROM incidents WHERE flapping = 1 ORDER BY id")
         return [_to_incident(row) for row in rows]
 
+    def all(self) -> list[Incident]:
+        """全部事件，按开出的先后（场景报告用；数据量大时应分页，api 模块再加）。"""
+        rows = self._conn.execute("SELECT * FROM incidents ORDER BY id")
+        return [_to_incident(row) for row in rows]
+
     def get(self, incident_id: int) -> Incident | None:
         row = self._conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
         return _to_incident(row) if row else None

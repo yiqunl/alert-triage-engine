@@ -37,8 +37,13 @@ def flapping(
         start += period
     return Scenario(
         name="flapping",
-        description=f"{ALERTNAME} on {SERVICE} fires every {period} for {firing_for}, for {duration}",
+        description=f"{ALERTNAME} on {SERVICE} fires every {_minutes(period)} and recovers after "
+                    f"{_minutes(firing_for)}, for {_minutes(duration)}",
         steps=tuple(steps),
         # 停止抖动后再跑 45 分钟：静默期关闭事件、一个 flapping 窗口（30 分钟）后取消标记
         until=steps[-1].at + timedelta(minutes=45),
     )
+
+
+def _minutes(delta: timedelta) -> str:
+    return f"{delta.total_seconds() / 60:g} min"
