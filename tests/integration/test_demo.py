@@ -55,6 +55,15 @@ def test_live_scenarios_exclude_flapping(client):
     assert storm["requests"] == len(SCENARIOS["storm"]().steps)
 
 
+def test_every_live_scenario_says_what_it_tests_and_what_to_look_for(client):
+    """给评审看的说明：每个场景都有，而且页面会显示（说明的内容和 tests/scenario 的断言一致，人工核对过）。"""
+    for scenario in client.get("/demo/scenarios").json()["scenarios"]:
+        assert scenario["purpose"].strip() and scenario["look_for"].strip(), scenario["name"]
+    page = client.get("/demo").text
+    assert "${esc(s.purpose)}" in page and "${esc(s.look_for)}" in page
+    assert "report flapping" in page
+
+
 def test_schedule_is_scaled_and_starts_now(client):
     plan = client.get("/demo/scenarios/cascade?speed=10").json()
     original = SCENARIOS["cascade"]()

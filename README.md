@@ -528,7 +528,8 @@ checks the conservation equation in the middle of the scenario and at the end.
 
 Open http://localhost:8000/demo in a browser while the service runs. From there you can:
 
-- run `storm`, `cascade`, `cascade-reversed` or `slow-burn` at a chosen speed (default 20x);
+- run `storm`, `cascade`, `cascade-reversed` or `slow-burn` at a chosen speed (default 20x); each
+  scenario says what it tests and what to look for on the page;
 - send a single alert through a small form (generic format, source `demo-form`);
 - watch the incidents (children indented under their root), the conservation equation, the
   correlation queue, suppressions by reason and the notification feed, refreshed every second;

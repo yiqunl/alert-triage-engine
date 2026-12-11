@@ -32,6 +32,8 @@
   .scenario:first-of-type { border-top: 0; }
   .scenario b { display: block; }
   .scenario p { margin: 2px 0 6px; color: var(--muted); font-size: 12px; }
+  .scenario p.purpose { color: inherit; }
+  .scenario p.purpose b { display: inline; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row > * { flex: 1; }
   .progress { font-size: 12px; color: var(--muted); margin-top: 8px; min-height: 18px; }
@@ -84,6 +86,8 @@
       <label for="speed">Speed (scenario time compressed N times; the service's own windows are not)</label>
       <input id="speed" type="number" min="1" max="100" value="20">
       <div id="scenarios"><p class="empty">loading…</p></div>
+      <p class="hint">Flapping suppression is not offered here because the scenario takes 90 minutes:
+        run <code>python -m alert_triage.generators report flapping</code> to see its timeline.</p>
       <div class="row" style="margin-top:8px">
         <button class="secondary" id="stop" disabled>Stop sending</button>
         <button class="danger" id="reset" hidden>Reset demo data</button>
@@ -201,6 +205,8 @@ async function loadScenarios() {
     <div class="scenario">
       <b>${esc(s.name)}</b>
       <p>${esc(s.description)} (${s.requests} requests over ${Math.round(s.duration_seconds / 60)} min at 1x)</p>
+      <p class="purpose"><b>Tests:</b> ${esc(s.purpose)}</p>
+      <p class="purpose"><b>Look for:</b> ${esc(s.look_for)}</p>
       <button data-scenario="${esc(s.name)}">Run</button>
     </div>`).join("");
   document.querySelectorAll("[data-scenario]").forEach((button) =>

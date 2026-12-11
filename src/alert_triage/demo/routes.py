@@ -21,6 +21,39 @@ router = APIRouter()
 # flapping 要 90 分钟，不做实时演示，用 report 展示（Colin 的决定）；
 # slow-burn-cascade 和 cascade 演示的是同一件事，列表保持短
 LIVE = ("storm", "cascade", "cascade-reversed", "slow-burn")
+
+# 给评审看的：每个场景测的是什么（对应哪条设计规则）、在页面上看哪里。
+# 放在 demo 里而不是生成器里：说的是页面上的东西（Group 列、通知流、守恒面板……）。
+# 每一句都要和场景测试（tests/scenario）断言的结果一致，不能比引擎实际做的多。
+PURPOSES = {
+    "storm": {
+        "purpose": "Noise reduction under an alert storm: the fingerprint groups 500 pods into one incident, "
+                   "idempotency drops redelivered webhooks, and backpressure keeps ingest up while "
+                   "correlation catches up.",
+        "look_for": "One incident with 500 members and a single page. Conservation counts every redelivery "
+                    "as a duplicate and stays balanced; the correlation queue drains back to 0.",
+    },
+    "cascade": {
+        "purpose": "Cascade correlation: the static dependency graph links failing dependents under the most "
+                   "upstream failing service, so the root cause pages once.",
+        "look_for": "checkout-api and gateway appear as children of orders-db. Notifications: one page for "
+                    "orders-db, informational messages to the children's own teams. The root closes only "
+                    "after its children.",
+    },
+    "cascade-reversed": {
+        "purpose": "No re-rooting: when the upstream alert arrives last, the engine does not move incidents "
+                   "that already exist. It notes the suspected root cause and leaves the decision to a person.",
+        "look_for": "Three separate incidents, each paging once (the cost of not re-rooting). The downstream "
+                    "timelines note a suspected upstream root and their teams are asked to confirm. Open one, "
+                    "pick orders-db under \"Confirm a root cause\" and link it.",
+    },
+    "slow-burn": {
+        "purpose": "SLO burn-rate alerts computed upstream: the 6h slow-burn ticket and the 1h fast-burn page "
+                   "for the same SLO join one incident instead of two.",
+        "look_for": "One incident opened at P3 (a ticket), escalated to P1 when the fast burn arrives, which "
+                    "pages. It closes after both windows recover.",
+    },
+}
 MAX_SPEED = 100
 
 
@@ -39,7 +72,7 @@ async def scenarios(request: Request):
     for name in LIVE:
         scenario = SCENARIOS[name]()
         result.append({"name": name, "description": scenario.description, "requests": len(scenario.steps),
-                       "duration_seconds": scenario.steps[-1].at.total_seconds()})
+                       "duration_seconds": scenario.steps[-1].at.total_seconds(), **PURPOSES[name]})
     # 页面据此决定是否显示"清空数据"按钮
     return {"scenarios": result, "reset_enabled": request.app.state.demo_reset}
 

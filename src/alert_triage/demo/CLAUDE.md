@@ -33,6 +33,9 @@
   - 详情每秒刷新，但成员表和挂接下拉框只在内容变化时重画：否则勾选和打开的下拉框会被刷新打断。
 - comment：详情里一个输入框，下一次人工操作时一起发出，成功后清空；时间线单独一列 Comment。
   之后加了 "Add comment" 按钮（api C1）：单独提交，输入框为空时不可用；两种用法都保留（Colin 的决定）。
+- 场景说明（Colin 要求，给评审看）：每个场景下面两行，"Tests"（测的是哪条设计）和 "Look for"（在页面上看哪里），
+  在 `routes.py` 的 `PURPOSES` 里，由 `/demo/scenarios` 一起返回。每一句都和 `tests/scenario` 的断言核对过，
+  不能比引擎实际做的多（反序级联写明三个事件各 page 一次）。列表下面一行说明 flapping 为什么不在这里、怎么看。
 - U1 解除挂接：子事件详情里一个 "Unlink from INC-x" 按钮（api U1）。
 - R1 清空演示数据（Colin 决定加上，2026-12-11）：`POST /demo/reset`，请求体 `actor`。
   - 开关 `ALERT_TRIAGE_DEMO_RESET`（1 / true / yes），默认关闭：关着时接口 404、按钮不显示
