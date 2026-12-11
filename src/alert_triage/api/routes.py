@@ -1,8 +1,8 @@
 """事件的查询接口和人工操作接口。
 
 - 查询：列表、详情（时间线、成员、子事件、通知）。
-- 人工操作：ack、resolve、手动重开、拆分（根目录第 14 条：设 manual_lock，时间线记操作人）。
-  人工挂接、RCA 草稿在后续增量里加。
+- 人工操作：ack、resolve、手动重开、拆分、人工挂接（根目录第 14 条：设 manual_lock，时间线记操作人）。
+  RCA 草稿在后续增量里加。
 
 演示用，没有鉴权：操作人取请求体里的 actor。生产环境必须加鉴权（README 已写明）。
 和接入、关联在同一个事件循环线程、共用同一个连接：接口是 async 的，同步执行，不会和关联交错。
@@ -27,6 +27,10 @@ class ManualAction(BaseModel):
 class Member(BaseModel):
     source: str
     label_hash: str
+
+
+class LinkAction(ManualAction):
+    parent_id: int
 
 
 class SplitAction(ManualAction):
@@ -119,3 +123,20 @@ async def split(request: Request, incident_id: int, body: SplitAction):
         # 选的成员不对（空、不属于这个事件、全部）：请求本身有问题
         raise HTTPException(status_code=422, detail=str(error)) from None
     return {"incident": _incident(state.incidents.get(incident_id)), "split": _incident(new)}
+
+
+@router.post("/incidents/{incident_id}/link")
+async def link(request: Request, incident_id: int, body: LinkAction):
+    """把这个组的根挂到 parent_id 下：人工确认疑似更上游根因（不做 re-root 的补充）。"""
+    state = request.app.state
+    child, parent = _get(request, incident_id), _get(request, body.parent_id)
+    graph = state.rulebooks["dependencies"].graph
+    try:
+        linked = state.incident_service.manual_link(
+            child, parent, in_graph=parent.service in graph.upstream_of(child.service),
+            graph_version=graph.version, actor=body.actor, now=state.clock.now())
+    except m.InvalidTransition as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    return {"incident": _incident(linked), "parent": _incident(state.incidents.get(parent.id))}

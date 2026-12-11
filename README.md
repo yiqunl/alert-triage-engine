@@ -298,6 +298,7 @@ database as the alerts.
 | `POST /incidents/{id}/resolve` | Resolve by hand |
 | `POST /incidents/{id}/reopen` | Reopen a resolved incident by hand (locks it) |
 | `POST /incidents/{id}/split` | Move some members into a new incident (locks both) |
+| `POST /incidents/{id}/link` | Confirm a suspected root cause: put this group under another incident |
 
 A *member* is one alert identity: one source and one full label set. The detail view lists
 each member's latest status and labels, so you can see which pods or hosts are behind an
@@ -325,6 +326,21 @@ who split them, and the split itself sends no notification. After that, each mem
 alerts go to the incident its latest alert is in; members that were never seen before go to
 the original incident. You cannot split a resolved incident (`409`), and you must leave at
 least one member behind (`422`).
+
+**Confirming a root cause.** The engine never re-roots a cascade on its own (see
+*Cascades* above). When the database incident opens after the API's, you get two groups and
+a "suspected upstream root" note. A person confirms it by linking the later group under it:
+
+```
+curl -X POST http://localhost:8000/incidents/2/link \
+  -H 'Content-Type: application/json' -d '{"actor": "colin", "parent_id": 3}'
+```
+
+The linked incident and its children all move under the new root, so the group stays one
+level deep. They are locked, both timelines record who linked them, and the timeline notes
+whether the dependency graph agrees (linking against the graph is allowed: people know more
+than the graph). From then on they are children, so their escalations no longer page. Only a
+group root can be linked, and only under another root; both must be open (`409` otherwise).
 
 Errors: an unknown incident is `404`; a state change that is not allowed (for example
 acking a resolved incident) is `409` and changes nothing; a bad body or query is `422`.

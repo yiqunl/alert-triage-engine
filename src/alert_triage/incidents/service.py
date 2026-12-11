@@ -191,6 +191,49 @@ class IncidentService:
         )
         return updated
 
+    def manual_link(
+        self, child: Incident, parent: Incident, *, in_graph: bool, graph_version: int, actor: str, now: datetime,
+    ) -> Incident:
+        """人工挂接：把一个组的根（child）挂到 parent 下，它的子事件一起移过去。
+        用来确认"疑似更上游根因"——不做 re-root（根目录第 4 条）留下的那一步由人来做。
+
+        - 父子仍然只有一层：child 的子事件直接挂到 parent 下（parent_id 一律指向组的根）。
+        - 被移动的事件都加 manual_lock（归属是人定的，第 14 条）；parent 的归属和状态不变，不加锁。
+        - parent 不在 child 的依赖图上游也允许（人比依赖图知道得多），时间线注明 in_dependency_graph。
+        - 拒绝：挂到自己下面（ValueError）；child 或 parent 已关闭、child 不是组的根（已经挂在别处）、
+          parent 本身是子事件（会变成两层）（InvalidTransition）。
+        全部在一个事务里，两边时间线都记操作人。
+        """
+        if child.id == parent.id:
+            raise ValueError(f"{child.display_id} cannot be linked under itself")
+        for incident in (child, parent):
+            if incident.status == "resolved":
+                raise m.InvalidTransition(f"{incident.display_id} is resolved; only open incidents can be linked")
+        if child.parent_id is not None:
+            raise m.InvalidTransition(
+                f"{child.display_id} is already a child of INC-{child.parent_id}; only a group root can be linked")
+        if parent.parent_id is not None:
+            raise m.InvalidTransition(
+                f"{parent.display_id} is a child of INC-{parent.parent_id}; link under the group root instead")
+
+        grandchildren = self._repo.children(child.id)
+        with self._repo.atomic():
+            for g in grandchildren:
+                self._repo.update(replace(g, parent_id=parent.id, manual_lock=True), TimelineEntry(
+                    at=now, kind=m.LINKED_TO_PARENT, actor=actor,
+                    detail={"parent": parent.id, "root_service": parent.service, "manual": True, "via": child.id}))
+            linked = replace(child, parent_id=parent.id, manual_lock=True)
+            self._repo.update(
+                linked,
+                TimelineEntry(at=now, kind=m.LINKED_TO_PARENT, actor=actor, detail={
+                    "parent": parent.id, "root_service": parent.service, "manual": True,
+                    "in_dependency_graph": in_graph, "graph_version": graph_version}),
+                others=((parent.id, TimelineEntry(at=now, kind=m.CHILD_LINKED, actor=actor, detail={
+                    "child": child.id, "service": child.service, "manual": True,
+                    "moved_children": [g.id for g in grandchildren]})),),
+            )
+        return linked
+
     def note_suspected_root(self, upstream: Incident, roots: list[Incident], *, now: datetime) -> None:
         """不做 re-root：更上游的事件后开出时，只在已有组的根上记"疑似更上游根因，待确认"，
         新事件上记它可能是哪些组的根因。不改任何事件的父子关系。"""
