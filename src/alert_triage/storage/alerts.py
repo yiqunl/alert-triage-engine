@@ -314,6 +314,28 @@ class AlertRepository:
         return [{"source": r["source"], "label_hash": r["label_hash"], "status": r["status"],
                  "labels": json.loads(r["labels"]), "alerts": r["alerts"]} for r in rows]
 
+    def move_members(self, from_incident: int, to_incident: int, members: set[tuple[str, str]]) -> int:
+        """拆分：把这些成员已归入 from_incident 的告警改归 to_incident，返回移动的条数。
+        守恒不变：告警仍是"归入事件"，只是换了事件。"""
+        moved = 0
+        with transaction(self._conn):
+            for source, label_hash in sorted(members):
+                moved += self._conn.execute(
+                    "UPDATE alerts SET incident_id = ? WHERE incident_id = ? AND source = ? AND label_hash = ?",
+                    (to_incident, from_incident, source, label_hash),
+                ).rowcount
+        return moved
+
+    def member_incident(self, source: str, label_hash: str) -> int | None:
+        """这个成员最近一条已归入的告警所在的事件。拆分后 correlate 据此让成员跟着自己走。
+        走幂等键唯一索引的前缀 (source, label_hash)。"""
+        row = self._conn.execute(
+            "SELECT incident_id FROM alerts WHERE source = ? AND label_hash = ? AND incident_id IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1",
+            (source, label_hash),
+        ).fetchone()
+        return row[0] if row else None
+
     def get(
         self, source: str, label_hash: str, starts_at: datetime, status: str
     ) -> StoredAlert | None:

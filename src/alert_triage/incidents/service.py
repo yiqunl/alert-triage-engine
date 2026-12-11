@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 
 from alert_triage.incidents import model as m
 from alert_triage.incidents.model import Incident, TimelineEntry
+from alert_triage.storage.alerts import AlertRepository
 from alert_triage.storage.incidents import IncidentRepository
 
 
@@ -86,11 +87,13 @@ class IncidentService:
 
         重开窗口包含边界：resolved 后恰好 reopen_window 时仍算复发。
         """
+        unresolved = self._repo.unresolved_for_fingerprint(fingerprint)
+        if unresolved:
+            # 拆分后会有多个：默认归最早的（原事件），candidates 交给 correlate 按成员选
+            return m.FingerprintMatch(m.ACTIVE, unresolved[0], tuple(unresolved) if len(unresolved) > 1 else ())
         incident = self._repo.latest_for_fingerprint(fingerprint)
         if incident is None:
             return m.FingerprintMatch(m.NEW)
-        if incident.status != "resolved":
-            return m.FingerprintMatch(m.ACTIVE, incident)
         if now - incident.resolved_at > reopen_window:
             return m.FingerprintMatch(m.NEW)
         # 人已确认关闭（可能写了 RCA）的事件不自动重开，复发是新的事件
@@ -264,6 +267,53 @@ class IncidentService:
         updated = replace(_transition(incident, "resolved"), resolved_at=now)
         self._repo.update(updated, TimelineEntry(at=now, kind=m.RESOLVED, actor=actor))
         return updated
+
+    def split(
+        self, incident: Incident, members: set[tuple[str, str]], alerts: AlertRepository, *,
+        actor: str, now: datetime,
+    ) -> Incident:
+        """把一部分成员（来源 + label_hash）连同它们的告警移到一个新事件，返回新事件。
+
+        - 新事件：同一指纹、同一父事件，`open`，按移走成员最近一条告警的 severity 重算级别；
+          第一条时间线是 split_from（不是 opened：人工操作不通知）。
+        - 两个事件都加 manual_lock（人工决定了归属，自动逻辑不能再改）。
+        - 移走后哪边已经没有 firing 的成员，就标记恢复（8c），之后由 tick 照常处理
+          （被锁的事件不会自动关闭，只提醒人工确认）。
+        - 之后的告警怎么分：成员跟着自己走，新成员归原事件（correlate 实现）。
+        全部在一个事务里。已关闭的事件不能拆（InvalidTransition）；没选成员、选了不属于
+        这个事件的成员、选了全部成员 -> ValueError。
+        """
+        if incident.status == "resolved":
+            raise m.InvalidTransition(f"{incident.display_id}: a resolved incident cannot be split")
+        current = {(x["source"], x["label_hash"]): x for x in alerts.members(incident.id)}
+        if not members:
+            raise ValueError("choose at least one member to move")
+        unknown = members - current.keys()
+        if unknown:
+            raise ValueError(f"not members of {incident.display_id}: {sorted(unknown)}")
+        if members == current.keys():
+            raise ValueError("cannot move every member; at least one must stay")
+
+        severity = max(
+            (m.normalize_severity(current[key]["labels"].get("severity"))[0] for key in members), key=_rank
+        )
+        with self._repo.atomic():
+            new = self._repo.create(
+                replace(incident, id=None, status="open", severity=severity, opened_at=now, manual_lock=True,
+                        flapping=False, acked_at=None, resolved_at=None, recovered_at=None, recurrence_of=None),
+                TimelineEntry(at=now, kind=m.SPLIT_FROM, actor=actor,
+                              detail={"incident": incident.id, "members": len(members), "severity": severity}),
+            )
+            moved = alerts.move_members(incident.id, new.id, members)
+            original = replace(incident, manual_lock=True)
+            self._repo.update(original, TimelineEntry(
+                at=now, kind=m.SPLIT, actor=actor,
+                detail={"incident": new.id, "members": len(members), "alerts": moved}))
+            if alerts.active_members(new.id) == 0:
+                new = self.mark_recovered(new, now=now)
+            if alerts.active_members(incident.id) == 0:
+                self.mark_recovered(original, now=now)
+        return new
 
     def manual_reopen(self, incident: Incident, *, actor: str, now: datetime) -> Incident:
         updated = replace(

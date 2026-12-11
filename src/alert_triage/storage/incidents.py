@@ -96,8 +96,20 @@ class IncidentRepository:
             for incident_id, entry in entries:
                 self._insert_entry(incident_id, entry)
 
+    def atomic(self):
+        """给需要多步写入的操作（如拆分）开一个外层事务；里面的写方法并入它。"""
+        return transaction(self._conn)
+
+    def unresolved_for_fingerprint(self, fingerprint: str) -> list[Incident]:
+        """同一指纹未关闭的事件，按开出先后。通常最多一个；拆分后会有多个。"""
+        rows = self._conn.execute(
+            "SELECT * FROM incidents WHERE fingerprint = ? AND status != 'resolved' ORDER BY id", (fingerprint,)
+        )
+        return [_to_incident(row) for row in rows]
+
     def latest_for_fingerprint(self, fingerprint: str) -> Incident | None:
-        """同一指纹可能有多个事件（复发、拆分）：优先取未关闭的，其次取最新的。"""
+        """同一指纹最新的事件（复发会有多个），优先取未关闭的。match_fingerprint 先查过未关闭的，
+        所以在那里它只在全部已关闭时用到，取的是最近关闭的那个。"""
         row = self._conn.execute(
             """
             SELECT * FROM incidents WHERE fingerprint = ?

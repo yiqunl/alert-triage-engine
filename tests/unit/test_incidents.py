@@ -339,6 +339,19 @@ def test_unresolved_incident_wins_over_newer_resolved_one(svc, repo):
     assert match(svc, at(15)) == m.FingerprintMatch(m.ACTIVE, repo.get(still_open.id))
 
 
+def test_several_unresolved_incidents_default_to_the_oldest_and_list_all(svc):
+    # 拆分后同一指纹有两个未关闭的事件：默认归原事件（最早的），全部列出交给 correlate 按成员选
+    original = open_incident(svc)
+    split_off = open_incident(svc, now=at(5))
+    found = match(svc, at(6))
+    assert (found.kind, found.incident, found.candidates) == (m.ACTIVE, original, (original, split_off))
+
+
+def test_one_unresolved_incident_has_no_candidates(svc):
+    open_incident(svc)
+    assert match(svc, at(1)).candidates == ()
+
+
 def test_latest_resolved_incident_is_used(svc):
     resolved_incident(svc, locked=False, at_minute=5)
     newer = resolved_incident(svc, locked=True, at_minute=20)

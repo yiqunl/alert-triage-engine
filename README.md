@@ -297,6 +297,7 @@ database as the alerts.
 | `POST /incidents/{id}/ack` | Acknowledge (locks the incident, see above) |
 | `POST /incidents/{id}/resolve` | Resolve by hand |
 | `POST /incidents/{id}/reopen` | Reopen a resolved incident by hand (locks it) |
+| `POST /incidents/{id}/split` | Move some members into a new incident (locks both) |
 
 A *member* is one alert identity: one source and one full label set. The detail view lists
 each member's latest status and labels, so you can see which pods or hosts are behind an
@@ -308,6 +309,22 @@ Manual actions take the person's name in the body, and it is written to the time
 curl -X POST http://localhost:8000/incidents/1/ack \
   -H 'Content-Type: application/json' -d '{"actor": "colin"}'
 ```
+
+**Splitting.** When one incident turns out to be two problems (say, two of the database
+hosts fail for a different reason), move their members out:
+
+```
+curl -X POST http://localhost:8000/incidents/1/split \
+  -H 'Content-Type: application/json' \
+  -d '{"actor": "colin", "members": [{"source": "legacy-monitor", "label_hash": "..."}]}'
+```
+
+The members' alerts move to a new incident with the same fingerprint and the same parent.
+Its severity comes from the moved members. Both incidents are locked, both timelines record
+who split them, and the split itself sends no notification. After that, each member's new
+alerts go to the incident its latest alert is in; members that were never seen before go to
+the original incident. You cannot split a resolved incident (`409`), and you must leave at
+least one member behind (`422`).
 
 Errors: an unknown incident is `404`; a state change that is not allowed (for example
 acking a resolved incident) is `409` and changes nothing; a bad body or query is `422`.

@@ -349,6 +349,8 @@ class CorrelationEngine:
         )
         if match.kind in (m.ACTIVE, m.REOPEN):
             incident = match.incident
+            if match.candidates:
+                incident = self._split_member_incident(stored, match)
             if match.kind == m.REOPEN:
                 incident = self._incidents.reopen(incident, now=now)
             reason = f"alert severity {severity}"
@@ -373,6 +375,12 @@ class CorrelationEngine:
             now=now,
         )
         return self._link_cascade(incident, now)
+
+    def _split_member_incident(self, stored: StoredAlert, match: m.FingerprintMatch) -> m.Incident:
+        """同一指纹有多个未关闭的事件（人工拆分过）：成员跟着自己走——归入它最近一条告警
+        所在的事件；新成员，或它所在的事件已关闭，归最早的那个（原事件）。"""
+        incident_id = self._alerts.member_incident(stored.alert.source, stored.alert.label_hash)
+        return next((c for c in match.candidates if c.id == incident_id), match.incident)
 
     # ---------- 二级关联（根目录第 4 条） ----------
 

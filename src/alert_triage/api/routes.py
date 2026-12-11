@@ -1,8 +1,8 @@
 """事件的查询接口和人工操作接口。
 
 - 查询：列表、详情（时间线、成员、子事件、通知）。
-- 人工操作：ack、resolve、手动重开（根目录第 14 条：设 manual_lock，时间线记操作人）。
-  拆分、人工挂接、RCA 草稿在后续增量里加。
+- 人工操作：ack、resolve、手动重开、拆分（根目录第 14 条：设 manual_lock，时间线记操作人）。
+  人工挂接、RCA 草稿在后续增量里加。
 
 演示用，没有鉴权：操作人取请求体里的 actor。生产环境必须加鉴权（README 已写明）。
 和接入、关联在同一个事件循环线程、共用同一个连接：接口是 async 的，同步执行，不会和关联交错。
@@ -22,6 +22,15 @@ STATUSES = ("open", "ack", "resolved")
 
 class ManualAction(BaseModel):
     actor: str = Field(min_length=1, max_length=100)
+
+
+class Member(BaseModel):
+    source: str
+    label_hash: str
+
+
+class SplitAction(ManualAction):
+    members: list[Member] = Field(max_length=10000)
 
 
 def _incident(incident: Incident) -> dict:
@@ -94,3 +103,19 @@ async def resolve(request: Request, incident_id: int, body: ManualAction):
 @router.post("/incidents/{incident_id}/reopen")
 async def reopen(request: Request, incident_id: int, body: ManualAction):
     return _manual(request, incident_id, "reopen", body.actor)
+
+
+@router.post("/incidents/{incident_id}/split")
+async def split(request: Request, incident_id: int, body: SplitAction):
+    """把选中的成员移到一个新事件。成员从详情接口的 members 里选（source + label_hash）。"""
+    state = request.app.state
+    incident = _get(request, incident_id)
+    members = {(x.source, x.label_hash) for x in body.members}
+    try:
+        new = state.incident_service.split(incident, members, state.repo, actor=body.actor, now=state.clock.now())
+    except m.InvalidTransition as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except ValueError as error:
+        # 选的成员不对（空、不属于这个事件、全部）：请求本身有问题
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    return {"incident": _incident(state.incidents.get(incident_id)), "split": _incident(new)}
