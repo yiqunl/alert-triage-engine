@@ -11,25 +11,12 @@
 import argparse
 import sys
 import time
-from collections.abc import Callable
 
 from alert_triage.clock import SystemClock
-from alert_triage.generators.cascade import cascade
+from alert_triage.generators.catalog import SCENARIOS
 from alert_triage.generators.files import ScenarioFileError, dump, load, scaled
-from alert_triage.generators.flapping import flapping
 from alert_triage.generators.scenario import Scenario
 from alert_triage.generators.sender import SendError, http_post, send
-from alert_triage.generators.slow_burn import slow_burn
-from alert_triage.generators.storm import storm
-
-SCENARIOS: dict[str, Callable[[], Scenario]] = {
-    "storm": storm,
-    "flapping": flapping,
-    "cascade": lambda: cascade(root_first=True),
-    "cascade-reversed": lambda: cascade(root_first=False),
-    "slow-burn": slow_burn,
-    "slow-burn-cascade": lambda: slow_burn(with_root_cause=True),
-}
 
 
 def resolve(name_or_path: str) -> Scenario:

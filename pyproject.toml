@@ -22,6 +22,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"alert_triage.demo" = ["static/*.html"]  # 演示页面随包打包，Docker 里的非 editable 安装也能找到
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
