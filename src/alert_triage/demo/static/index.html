@@ -128,8 +128,11 @@
     <section id="detail-section" hidden>
       <h2>Incident detail</h2>
       <div id="detail"></div>
-      <label for="comment">Comment (optional, saved with the next action you take below)</label>
-      <textarea id="comment" rows="2" maxlength="1000" placeholder="why you acked it, what fixed it…"></textarea>
+      <label for="comment">Comment: add it on its own, or it goes with the next action you take below</label>
+      <textarea id="comment" rows="2" maxlength="1000" placeholder="what you found, why you acked it, what fixed it…"></textarea>
+      <div class="actions">
+        <button class="secondary" id="act-comment" disabled>Add comment</button>
+      </div>
       <div class="actions">
         <button id="act-ack">Ack</button>
         <button id="act-resolve">Resolve</button>
@@ -374,7 +377,7 @@ $("act-close").addEventListener("click", () => { selected = null; $("detail-sect
 function select(id) {
   if (selected !== id) {
     checkedMembers.clear(); chosenParent = null; lastMembersKey = ""; lastLinkKey = "";
-    $("rca").innerHTML = ""; $("action-result").textContent = ""; $("comment").value = "";
+    $("rca").innerHTML = ""; $("action-result").textContent = ""; $("comment").value = ""; $("act-comment").disabled = true;
   }
   selected = id;
   $("detail-section").hidden = false;
@@ -466,7 +469,7 @@ async function act(path, body, done) {
   const comment = $("comment").value.trim();
   if (comment) body = {...body, comment};
   const result = await postJSON(path, body);
-  if (result.status === 200) $("comment").value = "";
+  if (result.status === 200) { $("comment").value = ""; $("act-comment").disabled = true; }
   if (result.status === 200) {
     const created = result.body.split ? ` -> new ${result.body.split.display_id}` : "";
     $("action-result").innerHTML = `<span class="ok">${esc(done)} by ${esc(body.actor)}${esc(created)}</span>`;
@@ -482,6 +485,9 @@ async function act(path, body, done) {
 $("act-ack").addEventListener("click", () => act(`/incidents/${selected}/ack`, {actor: actor()}, "acknowledged"));
 $("act-resolve").addEventListener("click", () => act(`/incidents/${selected}/resolve`, {actor: actor()}, "resolved"));
 $("act-reopen").addEventListener("click", () => act(`/incidents/${selected}/reopen`, {actor: actor()}, "reopened"));
+// 单独评论：输入框为空时不可用（任何操作成功后 act() 清空输入框，也把它变回不可用）
+$("comment").addEventListener("input", () => { $("act-comment").disabled = !$("comment").value.trim(); });
+$("act-comment").addEventListener("click", () => act(`/incidents/${selected}/comment`, {actor: actor()}, "commented"));
 $("act-unlink").addEventListener("click", () => act(`/incidents/${selected}/unlink`, {actor: actor()}, "unlinked"));
 $("act-rca").addEventListener("click", async () => {
   const response = await fetch(`/incidents/${selected}/rca`);

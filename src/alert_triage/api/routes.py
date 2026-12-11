@@ -3,6 +3,7 @@
 - 查询：列表、详情（时间线、成员、子事件、通知）、最近的通知。
 - 人工操作：ack、resolve、手动重开、拆分、人工挂接、解除挂接（根目录第 14 条：设 manual_lock，时间线记操作人，
   可选的 comment 记在同一条时间线里）。
+- 单独评论：只追加一条时间线，不改事件、不加锁、不通知。
 - RCA 草稿：Markdown，模板生成（incidents/rca.py）。
 
 演示用，没有鉴权：操作人取请求体里的 actor。生产环境必须加鉴权（README 已写明）。
@@ -36,6 +37,20 @@ class ManualAction(BaseModel):
         if value is None:
             return None
         return value.strip() or None
+
+
+class CommentAction(BaseModel):
+    """单独的评论：comment 必填（去首尾空白后不能为空）。"""
+    actor: str = Field(min_length=1, max_length=100)
+    comment: str = Field(max_length=1000)
+
+    @field_validator("comment")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("comment must not be blank")
+        return value
 
 
 class Member(BaseModel):
@@ -147,6 +162,16 @@ async def split(request: Request, incident_id: int, body: SplitAction):
         # 选的成员不对（空、不属于这个事件、全部）：请求本身有问题
         raise HTTPException(status_code=422, detail=str(error)) from None
     return {"incident": _incident(state.incidents.get(incident_id)), "split": _incident(new)}
+
+
+@router.post("/incidents/{incident_id}/comment")
+async def comment(request: Request, incident_id: int, body: CommentAction):
+    """单独加一条评论，不伴随任何操作。任何状态都可以；不改事件、不加锁、不通知。"""
+    state = request.app.state
+    incident = _get(request, incident_id)
+    entry = state.incident_service.comment(incident, actor=body.actor, now=state.clock.now(), comment=body.comment)
+    return {"incident": _incident(incident),
+            "entry": {"at": entry.at.isoformat(), "kind": entry.kind, "actor": entry.actor, "detail": entry.detail}}
 
 
 @router.post("/incidents/{incident_id}/unlink")

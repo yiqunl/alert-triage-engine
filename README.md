@@ -338,6 +338,7 @@ database as the alerts.
 | `POST /incidents/{id}/split` | Move some members into a new incident (locks both) |
 | `POST /incidents/{id}/link` | Confirm a suspected root cause: put this group under another incident |
 | `POST /incidents/{id}/unlink` | Take a child out of its group so it stands on its own again |
+| `POST /incidents/{id}/comment` | Add a note to the timeline without taking any action |
 | `GET /incidents/{id}/rca` | A Markdown RCA draft built from the incident's recorded data |
 
 A *member* is one alert identity: one source and one full label set. The detail view lists
@@ -355,6 +356,18 @@ curl -X POST http://localhost:8000/incidents/1/ack \
 ```
 
 A blank comment is treated as no comment. A refused action (`409`, `422`) records nothing.
+
+To write a note without taking any action (progress, what you found), post a comment on its
+own. Any incident can be commented, including resolved ones:
+
+```
+curl -X POST http://localhost:8000/incidents/1/comment \
+  -H 'Content-Type: application/json' -d '{"actor": "colin", "comment": "rolled back, watching"}'
+```
+
+It adds one `commented` entry to the timeline and changes nothing else: no status change, no
+lock (the engine still updates the incident) and no notification. The RCA draft lists it in
+its timeline. Here the comment is required; a blank one is `422`.
 
 **Splitting.** When one incident turns out to be two problems (say, two of the database
 hosts fail for a different reason), move their members out:
@@ -520,9 +533,9 @@ Open http://localhost:8000/demo in a browser while the service runs. From there 
 - watch the incidents (children indented under their root), the conservation equation, the
   correlation queue, suppressions by reason and the notification feed, refreshed every second;
 - click an incident to see its timeline and members, and act on it as the name in
-  "Acting as", with an optional comment that appears in the timeline: ack, resolve, reopen, show the RCA draft, link the group under another root
+  "Acting as": add a comment on its own, or send it with the next action (ack, resolve, reopen, show the RCA draft, link the group under another root
   (the suspected upstream root is preselected), unlink a child from its group, or tick members
-  and split them out.
+  and split them out).
 
 A good live run: `cascade-reversed` gives three separate incidents with "may be the upstream
 root cause" notes; open the `gateway` and `checkout-api` incidents and link each under

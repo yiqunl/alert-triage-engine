@@ -116,7 +116,7 @@ def test_suspected_upstream_root_asks_the_group_root_owner_to_confirm():
 
 @pytest.mark.parametrize("kind", [
     m.ACKED, m.ALERTS_ATTACHED, m.RECOVERED, m.CHILD_LINKED, m.POSSIBLE_ROOT_OF, m.FLAPPING_CLEARED,
-    m.MANUAL_REOPEN, m.RECURRED_AS, m.LINKED_TO_PARENT, m.CHILD_UNLINKED,
+    m.MANUAL_REOPEN, m.RECURRED_AS, m.LINKED_TO_PARENT, m.CHILD_UNLINKED, m.COMMENTED,
 ])
 def test_other_changes_do_not_notify(kind):
     assert decide(kind) is None
