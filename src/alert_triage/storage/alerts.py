@@ -298,6 +298,61 @@ class AlertRepository:
         ).fetchone()
         return row[0]
 
+    def members(self, incident_id: int) -> list[dict]:
+        """事件的成员（同一来源 + 同一 label_hash）：最近一条告警的状态和 labels、告警条数。
+        查询接口展示用，也是拆分时选成员的依据。走 alerts_by_incident 部分索引。"""
+        rows = self._conn.execute(
+            """
+            SELECT a.source, a.label_hash, a.status, a.labels, m.alerts
+              FROM (SELECT source, label_hash, MAX(id) AS last_id, COUNT(*) AS alerts
+                      FROM alerts WHERE incident_id = ? GROUP BY source, label_hash) AS m
+              JOIN alerts AS a ON a.id = m.last_id
+             ORDER BY a.source, a.label_hash
+            """,
+            (incident_id,),
+        ).fetchall()
+        return [{"source": r["source"], "label_hash": r["label_hash"], "status": r["status"],
+                 "labels": json.loads(r["labels"]), "alerts": r["alerts"]} for r in rows]
+
+    def incident_summary(self, incident_id: int) -> dict:
+        """RCA 草稿用：事件的告警条数、投递次数（含重复投递）、成员数、来源、最早的 startsAt。"""
+        row = self._conn.execute(
+            """
+            SELECT COUNT(*) AS alerts, COALESCE(SUM(delivery_count), 0) AS deliveries,
+                   COUNT(DISTINCT source || ' ' || label_hash) AS members,
+                   MIN(starts_at) AS first_starts_at
+              FROM alerts WHERE incident_id = ?
+            """,
+            (incident_id,),
+        ).fetchone()
+        sources = [r[0] for r in self._conn.execute(
+            "SELECT DISTINCT source FROM alerts WHERE incident_id = ? ORDER BY source", (incident_id,))]
+        return {"alerts": row["alerts"], "deliveries": row["deliveries"], "members": row["members"],
+                "sources": sources,
+                "first_starts_at": datetime.fromisoformat(row["first_starts_at"]) if row["first_starts_at"] else None}
+
+    def move_members(self, from_incident: int, to_incident: int, members: set[tuple[str, str]]) -> int:
+        """拆分：把这些成员已归入 from_incident 的告警改归 to_incident，返回移动的条数。
+        守恒不变：告警仍是"归入事件"，只是换了事件。"""
+        moved = 0
+        with transaction(self._conn):
+            for source, label_hash in sorted(members):
+                moved += self._conn.execute(
+                    "UPDATE alerts SET incident_id = ? WHERE incident_id = ? AND source = ? AND label_hash = ?",
+                    (to_incident, from_incident, source, label_hash),
+                ).rowcount
+        return moved
+
+    def member_incident(self, source: str, label_hash: str) -> int | None:
+        """这个成员最近一条已归入的告警所在的事件。拆分后 correlate 据此让成员跟着自己走。
+        走幂等键唯一索引的前缀 (source, label_hash)。"""
+        row = self._conn.execute(
+            "SELECT incident_id FROM alerts WHERE source = ? AND label_hash = ? AND incident_id IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1",
+            (source, label_hash),
+        ).fetchone()
+        return row[0] if row else None
+
     def get(
         self, source: str, label_hash: str, starts_at: datetime, status: str
     ) -> StoredAlert | None:

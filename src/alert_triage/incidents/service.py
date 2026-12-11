@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 
 from alert_triage.incidents import model as m
 from alert_triage.incidents.model import Incident, TimelineEntry
+from alert_triage.storage.alerts import AlertRepository
 from alert_triage.storage.incidents import IncidentRepository
 
 
@@ -86,11 +87,13 @@ class IncidentService:
 
         重开窗口包含边界：resolved 后恰好 reopen_window 时仍算复发。
         """
+        unresolved = self._repo.unresolved_for_fingerprint(fingerprint)
+        if unresolved:
+            # 拆分后会有多个：默认归最早的（原事件），candidates 交给 correlate 按成员选
+            return m.FingerprintMatch(m.ACTIVE, unresolved[0], tuple(unresolved) if len(unresolved) > 1 else ())
         incident = self._repo.latest_for_fingerprint(fingerprint)
         if incident is None:
             return m.FingerprintMatch(m.NEW)
-        if incident.status != "resolved":
-            return m.FingerprintMatch(m.ACTIVE, incident)
         if now - incident.resolved_at > reopen_window:
             return m.FingerprintMatch(m.NEW)
         # 人已确认关闭（可能写了 RCA）的事件不自动重开，复发是新的事件
@@ -188,6 +191,49 @@ class IncidentService:
         )
         return updated
 
+    def manual_link(
+        self, child: Incident, parent: Incident, *, in_graph: bool, graph_version: int, actor: str, now: datetime,
+    ) -> Incident:
+        """人工挂接：把一个组的根（child）挂到 parent 下，它的子事件一起移过去。
+        用来确认"疑似更上游根因"——不做 re-root（根目录第 4 条）留下的那一步由人来做。
+
+        - 父子仍然只有一层：child 的子事件直接挂到 parent 下（parent_id 一律指向组的根）。
+        - 被移动的事件都加 manual_lock（归属是人定的，第 14 条）；parent 的归属和状态不变，不加锁。
+        - parent 不在 child 的依赖图上游也允许（人比依赖图知道得多），时间线注明 in_dependency_graph。
+        - 拒绝：挂到自己下面（ValueError）；child 或 parent 已关闭、child 不是组的根（已经挂在别处）、
+          parent 本身是子事件（会变成两层）（InvalidTransition）。
+        全部在一个事务里，两边时间线都记操作人。
+        """
+        if child.id == parent.id:
+            raise ValueError(f"{child.display_id} cannot be linked under itself")
+        for incident in (child, parent):
+            if incident.status == "resolved":
+                raise m.InvalidTransition(f"{incident.display_id} is resolved; only open incidents can be linked")
+        if child.parent_id is not None:
+            raise m.InvalidTransition(
+                f"{child.display_id} is already a child of INC-{child.parent_id}; only a group root can be linked")
+        if parent.parent_id is not None:
+            raise m.InvalidTransition(
+                f"{parent.display_id} is a child of INC-{parent.parent_id}; link under the group root instead")
+
+        grandchildren = self._repo.children(child.id)
+        with self._repo.atomic():
+            for g in grandchildren:
+                self._repo.update(replace(g, parent_id=parent.id, manual_lock=True), TimelineEntry(
+                    at=now, kind=m.LINKED_TO_PARENT, actor=actor,
+                    detail={"parent": parent.id, "root_service": parent.service, "manual": True, "via": child.id}))
+            linked = replace(child, parent_id=parent.id, manual_lock=True)
+            self._repo.update(
+                linked,
+                TimelineEntry(at=now, kind=m.LINKED_TO_PARENT, actor=actor, detail={
+                    "parent": parent.id, "root_service": parent.service, "manual": True,
+                    "in_dependency_graph": in_graph, "graph_version": graph_version}),
+                others=((parent.id, TimelineEntry(at=now, kind=m.CHILD_LINKED, actor=actor, detail={
+                    "child": child.id, "service": child.service, "manual": True,
+                    "moved_children": [g.id for g in grandchildren]})),),
+            )
+        return linked
+
     def note_suspected_root(self, upstream: Incident, roots: list[Incident], *, now: datetime) -> None:
         """不做 re-root：更上游的事件后开出时，只在已有组的根上记"疑似更上游根因，待确认"，
         新事件上记它可能是哪些组的根因。不改任何事件的父子关系。"""
@@ -264,6 +310,53 @@ class IncidentService:
         updated = replace(_transition(incident, "resolved"), resolved_at=now)
         self._repo.update(updated, TimelineEntry(at=now, kind=m.RESOLVED, actor=actor))
         return updated
+
+    def split(
+        self, incident: Incident, members: set[tuple[str, str]], alerts: AlertRepository, *,
+        actor: str, now: datetime,
+    ) -> Incident:
+        """把一部分成员（来源 + label_hash）连同它们的告警移到一个新事件，返回新事件。
+
+        - 新事件：同一指纹、同一父事件，`open`，按移走成员最近一条告警的 severity 重算级别；
+          第一条时间线是 split_from（不是 opened：人工操作不通知）。
+        - 两个事件都加 manual_lock（人工决定了归属，自动逻辑不能再改）。
+        - 移走后哪边已经没有 firing 的成员，就标记恢复（8c），之后由 tick 照常处理
+          （被锁的事件不会自动关闭，只提醒人工确认）。
+        - 之后的告警怎么分：成员跟着自己走，新成员归原事件（correlate 实现）。
+        全部在一个事务里。已关闭的事件不能拆（InvalidTransition）；没选成员、选了不属于
+        这个事件的成员、选了全部成员 -> ValueError。
+        """
+        if incident.status == "resolved":
+            raise m.InvalidTransition(f"{incident.display_id}: a resolved incident cannot be split")
+        current = {(x["source"], x["label_hash"]): x for x in alerts.members(incident.id)}
+        if not members:
+            raise ValueError("choose at least one member to move")
+        unknown = members - current.keys()
+        if unknown:
+            raise ValueError(f"not members of {incident.display_id}: {sorted(unknown)}")
+        if members == current.keys():
+            raise ValueError("cannot move every member; at least one must stay")
+
+        severity = max(
+            (m.normalize_severity(current[key]["labels"].get("severity"))[0] for key in members), key=_rank
+        )
+        with self._repo.atomic():
+            new = self._repo.create(
+                replace(incident, id=None, status="open", severity=severity, opened_at=now, manual_lock=True,
+                        flapping=False, acked_at=None, resolved_at=None, recovered_at=None, recurrence_of=None),
+                TimelineEntry(at=now, kind=m.SPLIT_FROM, actor=actor,
+                              detail={"incident": incident.id, "members": len(members), "severity": severity}),
+            )
+            moved = alerts.move_members(incident.id, new.id, members)
+            original = replace(incident, manual_lock=True)
+            self._repo.update(original, TimelineEntry(
+                at=now, kind=m.SPLIT, actor=actor,
+                detail={"incident": new.id, "members": len(members), "alerts": moved}))
+            if alerts.active_members(new.id) == 0:
+                new = self.mark_recovered(new, now=now)
+            if alerts.active_members(incident.id) == 0:
+                self.mark_recovered(original, now=now)
+        return new
 
     def manual_reopen(self, incident: Incident, *, actor: str, now: datetime) -> Incident:
         updated = replace(

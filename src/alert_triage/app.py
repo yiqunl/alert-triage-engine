@@ -28,10 +28,13 @@ from alert_triage.fingerprint.rules import RuleBook as FingerprintRuleBook
 from alert_triage.ingest.rate import IngestRate
 from alert_triage.notify.notifier import Notifier
 from alert_triage.notify.teams import RuleBook as TeamsRuleBook
+from alert_triage.api.routes import router as api_router
+from alert_triage.incidents.service import IncidentService
 from alert_triage.ingest.routes import build_router as build_ingest_router
 from alert_triage.rule_routes import router as rule_router
 from alert_triage.rulebase import summarize
 from alert_triage.storage.alerts import CONSERVATION_PARTS, AlertRepository
+from alert_triage.storage.incidents import IncidentRepository
 from alert_triage.storage.notifications import NotificationRepository
 from alert_triage.storage.rules import RuleHistoryRepository
 from alert_triage.storage.sqlite import connect
@@ -82,6 +85,8 @@ def create_app(
         app.state.engine = engine
         notifier = Notifier(conn, rulebooks["teams"], clock, notifications_path)
         app.state.notifications = NotificationRepository(conn)
+        app.state.incidents = IncidentRepository(conn)
+        app.state.incident_service = IncidentService(app.state.incidents)
         app.state.runner = CorrelationRunner(engine, notifier, clock)
         task = None
         if correlate_interval is not None:
@@ -100,6 +105,7 @@ def create_app(
     app.state.ingest_rate = IngestRate(clock)
     app.include_router(build_ingest_router(clock))
     app.include_router(rule_router)
+    app.include_router(api_router)
 
     # 整个服务的健康状态，不属于某个模块，所以放在这里。
     @app.get("/health")

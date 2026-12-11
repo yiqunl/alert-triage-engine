@@ -288,6 +288,80 @@ P1–P4, critical/high/warning/info, or page/ticket (P1/P3, used by burn-rate al
 and the original value is noted in the timeline. Severity only goes up. Incidents and their timelines are stored in the same SQLite
 database as the alerts.
 
+## Querying and operating incidents
+
+| Endpoint | What it does |
+|---|---|
+| `GET /incidents?status=&service=&limit=` | Incidents, newest first (default 100, at most 1000) |
+| `GET /incidents/{id}` | One incident with its timeline, members, children and notifications |
+| `POST /incidents/{id}/ack` | Acknowledge (locks the incident, see above) |
+| `POST /incidents/{id}/resolve` | Resolve by hand |
+| `POST /incidents/{id}/reopen` | Reopen a resolved incident by hand (locks it) |
+| `POST /incidents/{id}/split` | Move some members into a new incident (locks both) |
+| `POST /incidents/{id}/link` | Confirm a suspected root cause: put this group under another incident |
+| `GET /incidents/{id}/rca` | A Markdown RCA draft built from the incident's recorded data |
+
+A *member* is one alert identity: one source and one full label set. The detail view lists
+each member's latest status and labels, so you can see which pods or hosts are behind an
+incident even though the fingerprint groups them together.
+
+Manual actions take the person's name in the body, and it is written to the timeline:
+
+```
+curl -X POST http://localhost:8000/incidents/1/ack \
+  -H 'Content-Type: application/json' -d '{"actor": "colin"}'
+```
+
+**Splitting.** When one incident turns out to be two problems (say, two of the database
+hosts fail for a different reason), move their members out:
+
+```
+curl -X POST http://localhost:8000/incidents/1/split \
+  -H 'Content-Type: application/json' \
+  -d '{"actor": "colin", "members": [{"source": "legacy-monitor", "label_hash": "..."}]}'
+```
+
+The members' alerts move to a new incident with the same fingerprint and the same parent.
+Its severity comes from the moved members. Both incidents are locked, both timelines record
+who split them, and the split itself sends no notification. After that, each member's new
+alerts go to the incident its latest alert is in; members that were never seen before go to
+the original incident. You cannot split a resolved incident (`409`), and you must leave at
+least one member behind (`422`).
+
+**Confirming a root cause.** The engine never re-roots a cascade on its own (see
+*Cascades* above). When the database incident opens after the API's, you get two groups and
+a "suspected upstream root" note. A person confirms it by linking the later group under it:
+
+```
+curl -X POST http://localhost:8000/incidents/2/link \
+  -H 'Content-Type: application/json' -d '{"actor": "colin", "parent_id": 3}'
+```
+
+The linked incident and its children all move under the new root, so the group stays one
+level deep. They are locked, both timelines record who linked them, and the timeline notes
+whether the dependency graph agrees (linking against the graph is allowed: people know more
+than the graph). From then on they are children, so their escalations no longer page. Only a
+group root can be linked, and only under another root; both must be open (`409` otherwise).
+
+**RCA draft.** `GET /incidents/{id}/rca` returns Markdown built from a template, without an
+LLM. Every line comes from recorded data: a summary (severity, opened, acknowledged,
+resolved, duration), the impact (members, sources, downstream incidents), the timeline, the
+root-cause clues the engine and people recorded (parent, suspected upstream root, manual
+links, splits, recurrences, flapping), noise reduction (deliveries -> alerts -> members ->
+one incident, and suppressed notifications), the notifications sent, and the rule versions
+that were applied. The root cause and the action items are left for a person to write. You
+can fetch it at any time; for an open incident it describes what has happened so far.
+
+```
+curl http://localhost:8000/incidents/3/rca
+```
+
+Errors: an unknown incident is `404`; a state change that is not allowed (for example
+acking a resolved incident) is `409` and changes nothing; a bad body or query is `422`.
+
+These endpoints have no authentication. They are meant for local demos; a real deployment
+must put them behind authentication, like the rule reload endpoints.
+
 ## Notifications
 
 Notification routing is simulated: decisions are recorded, nothing is sent to a real pager.
