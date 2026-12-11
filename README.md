@@ -14,9 +14,44 @@ and arrives here as an alert. See [SLO burn rates](#slo-burn-rates).
 
 ## Requirements
 
-- Python 3.12+
+- Docker with Compose v2 (for example Docker Desktop), or
+- Python 3.12+ to run it directly
 
-## Setup
+## Running with Docker Compose
+
+```bash
+docker compose up --build -d
+```
+
+The service listens on http://localhost:8000; `docker compose ps` shows it as `healthy`
+once `/health` answers. Then send a scenario from inside the container (no local Python
+needed) and look at the result:
+
+```bash
+docker compose exec alert-triage python -m alert_triage.generators send cascade --to http://localhost:8000 --speed 30
+curl http://localhost:8000/incidents
+docker compose logs -f            # every notification is logged here
+```
+
+Tests and in-process scenario reports also run in the image:
+
+```bash
+docker compose run --rm alert-triage pytest
+docker compose run --rm alert-triage python -m alert_triage.generators report flapping
+```
+
+- The SQLite database and the notification file (`notifications.jsonl`) live in the named
+  volume `alert-triage-data`, so incidents survive `docker compose restart` and
+  `docker compose down`. `docker compose down -v` deletes them. A host folder is not used on
+  purpose: SQLite's WAL mode needs shared memory and file locks, which are unreliable through
+  the file sharing Docker Desktop uses on Windows and macOS.
+- `./rules` is mounted read-only. Edit a rule file on the host and call
+  `POST /rules/<name>/reload` (see [Tuning how alerts are grouped](#tuning-how-alerts-are-grouped))
+  without rebuilding the image.
+- The image runs as a non-root user and includes the dev dependencies (pytest, httpx) so the
+  commands above work.
+
+## Setup (without Docker)
 
 ```bash
 python -m venv .venv
@@ -33,11 +68,12 @@ pytest
 ## Running the service
 
 ```bash
-uvicorn alert_triage.app:create_app --factory --port 8000
+uvicorn alert_triage.app:create_app --factory --port 8000 --log-config logging.json
 ```
 
 The SQLite database path comes from `ALERT_TRIAGE_DB` (default `alert_triage.db`);
-tables are created on startup. Docker Compose is coming soon.
+tables are created on startup. `logging.json` makes the service's own log lines (each
+notification, correlation errors) visible next to uvicorn's; without it only uvicorn logs.
 
 Correlation runs in the background inside the same process: every accepted alert is queued
 by fingerprint and a loop turns the queue into incidents a fraction of a second later. Alerts
@@ -449,7 +485,6 @@ checks the conservation equation in the middle of the scenario and at the end.
 | `flapping` | One disk-latency alert fires every 5 minutes and recovers after 1 minute, for 90 minutes | One incident that is never closed or reopened while flapping. It is marked flapping on the third firing, gets exactly one "still flapping" reminder 60 minutes later, closes 5 minutes after the last recovery, and the mark clears one window later. |
 | `cascade` | `orders-db` fails, then `checkout-api` and two `gateway` nodes follow within a minute, through the generic format; all recover after 15 minutes | One group rooted at `orders-db`, with both dependents linked directly under it. The root closes only after its children. |
 | `cascade-reversed` | The same failure, but `gateway` reports first and `orders-db` last | No re-rooting: three separate incidents. The earlier downstream incidents note a suspected upstream root, and `orders-db` notes which incidents it may be the root of. |
-
 | `slow-burn` | Upstream burn-rate alerts for one SLO: the 6h window fires a ticket, 40 minutes later the 1h window fires a page, then both recover | One incident, opened at P3 and escalated to P1 when the page arrives. It closes 5 minutes after both windows recover. |
 | `slow-burn-cascade` | The same, but `orders-db` failed 2 minutes earlier | The burn-rate incident is a user-facing symptom and is linked under the `orders-db` root cause. |
 
