@@ -1,5 +1,6 @@
 """场景测试的公共部分：起一个真实的应用（真实规则文件、临时库、假时钟），用 Replayer 回放场景。"""
 
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -35,6 +36,19 @@ class Harness:
         rows = conn.execute("SELECT * FROM incidents ORDER BY id").fetchall()
         conn.close()
         return rows
+
+    def sent(self) -> list[tuple[int, str, str, tuple[str, ...]]]:
+        """发出的通知：(事件 id, 触发的时间线类别, 级别, 团队)。"""
+        conn = sqlite3.connect(self.db_path)
+        rows = conn.execute(
+            "SELECT incident_id, kind, level, teams FROM notifications WHERE outcome = 'sent' ORDER BY id"
+        ).fetchall()
+        conn.close()
+        return [(i, kind, level, tuple(json.loads(teams))) for i, kind, level, teams in rows]
+
+    def pages(self) -> list[int]:
+        """被 page 的事件 id。"""
+        return [incident for incident, _, level, _ in self.sent() if level == "page"]
 
     def timeline(self, incident_id: int) -> list[str]:
         return [kind for _, kind in self.timeline_at(incident_id)]

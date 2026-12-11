@@ -38,6 +38,10 @@ def test_burn_windows_merge_into_one_incident_that_escalates(harness):
     last_recovery = scenario.steps[-1].at
     assert QUIET <= first("resolved") - last_recovery < QUIET + SETTLE_EVERY
 
+    # 通知：慢燃先开 ticket，快燃来了升级为 page，关闭时 info 收尾
+    assert [(kind, level) for _, kind, level, _ in harness.sent()] == [
+        ("opened", "ticket"), ("escalated", "page"), ("resolved", "info")]
+
     assert harness.health()["conservation"] == {
         "received": 4, "rejected": 0, "duplicate": 0, "suppressed": 0,
         "attached": 4, "pending": 0, "balanced": True,
@@ -56,4 +60,7 @@ def test_burn_alert_is_linked_under_the_cascade_root_cause(harness):
     # 根因先恢复，但要等症状的事件关闭后才关闭
     assert all(row["status"] == "resolved" for row in incidents.values())
     assert datetime.fromisoformat(root["resolved_at"]) >= datetime.fromisoformat(symptom["resolved_at"])
+    # 通知：只有根因 page；症状事件开出时只发 info，之后的升级被抑制（父事件已经 page 过）
+    assert harness.pages() == [root["id"]]
+    assert harness.health()["notify"]["suppressed_by_reason"] == {"child_of_parent": 1}
     assert harness.health()["conservation"]["balanced"]

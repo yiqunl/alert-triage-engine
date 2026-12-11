@@ -162,3 +162,16 @@ def test_app_refuses_to_start_with_an_invalid_dependency_graph(tmp_path, rules_f
     with pytest.raises(RuleError, match="cannot depend on itself"):
         create_app(db_path=str(tmp_path / "g.db"), clock=FakeClock(NOW), rules_path=str(rules_file),
                    dependencies_path=str(graph))
+
+
+def test_teams_are_listed_and_reloadable(client):
+    assert client.get("/health").json()["teams"] == [{"id": "teams", "version": 1, "priority": 0}]
+    assert client.post("/rules/teams/reload").status_code == 200
+
+
+def test_app_refuses_to_start_with_an_invalid_teams_file(tmp_path, rules_file):
+    teams = tmp_path / "teams.toml"
+    teams.write_text('version = 1\nfallback_team = "nobody"\n[teams]\na = ["x"]\n', encoding="utf-8")
+    with pytest.raises(RuleError, match="fallback_team 'nobody'"):
+        create_app(db_path=str(tmp_path / "t.db"), clock=FakeClock(NOW), rules_path=str(rules_file),
+                   teams_path=str(teams))

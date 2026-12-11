@@ -23,6 +23,7 @@
   共用同一个 SQLite 连接。`CorrelationRunner.step()` 每一片 drain 最多 100 个指纹、每秒 tick 一次，
   有积压时只让出一次事件循环就继续，没有积压时等 0.2 秒。启动时先 `recover()` 再启动循环；
   关闭时取消任务（取消发生在 await 处，一片总会做完）。出错只记日志和 `errors` 计数，不让循环停下。
+  每一片在 drain、tick 之后再跑通知器（notify N2，时间线当发件箱），它的积压也让循环继续。
   测试传 `correlate_interval=None` 关掉循环，通过 `client.portal.call(runner.step)` 在应用线程里调用。
 - **自监控**（/health，根目录第 15 条）：队列深度、关联延迟 = 队列里最老一项的等待时间
   （`oldest_queued_age()`，队列项记首次提交时间，O(1)）、held 指纹数、错误数、按原因的抑制数、

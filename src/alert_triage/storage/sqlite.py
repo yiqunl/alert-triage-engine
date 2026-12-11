@@ -102,6 +102,30 @@ CREATE TABLE IF NOT EXISTS rule_versions (
     first_loaded_at TEXT    NOT NULL,
     PRIMARY KEY (kind, rule_id, version)
 );
+
+-- 通知（notify N2）：时间线上每一条需要通知或被抑制的变化，一行一个决定。
+-- 时间线当发件箱：timeline_id 唯一，同一条变化不会通知两次。
+-- 收件团队和团队文件版本在做决定时写下：团队文件以后改了，历史仍然准确（根目录第 13 条）。
+CREATE TABLE IF NOT EXISTS notifications (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    timeline_id     INTEGER NOT NULL UNIQUE REFERENCES incident_timeline(id),
+    incident_id     INTEGER NOT NULL REFERENCES incidents(id),
+    at              TEXT    NOT NULL,  -- 做决定的处理时间
+    kind            TEXT    NOT NULL,  -- 触发它的时间线条目类别
+    outcome         TEXT    NOT NULL CHECK (outcome IN ('sent', 'suppressed')),
+    level           TEXT,              -- sent：page / ticket / info
+    teams           TEXT,              -- sent：收件团队，JSON 数组
+    message         TEXT,
+    suppress_reason TEXT,              -- suppressed：原因（根目录第 5 条，按原因计数可见）
+    teams_version   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notifications_by_incident ON notifications (incident_id);
+
+-- 通知器读到时间线的哪一条（只有一行）。和通知记录在同一个事务里推进：不重复、不漏。
+CREATE TABLE IF NOT EXISTS notify_cursor (
+    id               INTEGER PRIMARY KEY CHECK (id = 1),
+    last_timeline_id INTEGER NOT NULL
+);
 """
 
 

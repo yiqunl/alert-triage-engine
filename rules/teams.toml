@@ -1,0 +1,14 @@
+# 团队归属：每个服务的告警通知哪个团队（notify 按它决定通知谁）。
+#
+# 只做到团队这一级：团队里具体叫谁、轮换、调班替班，是值班系统（如 PagerDuty）的事。
+# 没写进任何团队的服务一律通知 fallback_team，绝不丢掉通知。一个服务只能属于一个团队。
+# 修改时必须把 version 加一（和其他规则文件一样受版本号保护）。
+
+version = 1
+fallback_team = "sre"
+
+[teams]
+payments = ["checkout-api", "orders-db", "payments"]
+edge = ["gateway"]
+search = ["search-api", "search-index"]
+sre = []  # 兜底团队：没有归属的服务都落到这里

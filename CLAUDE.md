@@ -53,7 +53,7 @@ generators（风暴 / 抖动 / 慢燃 / 级联）
   -> fingerprint（标签规范化、去重）
   -> correlate（滑动窗口、根因规则、flapping 抑制、背压、二级关联简化版）
   -> incidents（生命周期、时间线、RCA 草稿）
-  -> notify（按级别 + 值班表路由，输出到日志/文件）
+  -> notify（按级别 + 团队归属路由，输出到日志/文件）
 ```
 
 所有数据都是合成的。不得加入真实生产数据、真实 IP、凭据，或任何前雇主的材料。
@@ -72,7 +72,7 @@ src/alert_triage/
   fingerprint/   指纹生成、标签规范化、去重存储
   correlate/     滑动窗口关联、根因规则、flapping 抑制、背压、二级关联
   incidents/     事件状态机、时间线、RCA 草稿
-  notify/        路由模拟（级别 + 值班表）
+  notify/        路由模拟（级别 + 团队归属，只到团队、不到个人）
   generators/    场景生成器：storm、flapping、slow-burn、cascade
   storage/       repository 层：SQLite 连接、建表、所有 SQL（根目录第 11 条）
   api/, cli/     查询事件、手动 ack、跑场景

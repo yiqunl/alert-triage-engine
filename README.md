@@ -288,6 +288,60 @@ P1–P4, critical/high/warning/info, or page/ticket (P1/P3, used by burn-rate al
 and the original value is noted in the timeline. Severity only goes up. Incidents and their timelines are stored in the same SQLite
 database as the alerts.
 
+## Notifications
+
+Notification routing is simulated: decisions are recorded, nothing is sent to a real pager.
+Every change to an incident is a candidate notification. P1 and P2 page someone, P3 opens a
+ticket, and P4 is an informational message.
+
+| Change | Notification |
+|---|---|
+| Incident opened | At its level. A child incident in a cascade only gets an informational message to its own team, so the root cause pages once. An aggregated incident opened because one member kept firing past `hold_minutes` gets a ticket. |
+| Severity raised | Only when the level goes up (ticket to page). Suppressed for children and flapping incidents. |
+| Reopened | At its level, except for flapping incidents (suppressed). |
+| Fired again during the quiet period | Suppressed. |
+| Marked flapping | An informational message saying further changes will not notify. |
+| Still flapping after `flap_expire_minutes` | One reminder at the incident's own level, so a muted P1 pages again. |
+| Recovered while acked | A ticket to the owning team, naming who acked it, asking them to confirm and resolve. |
+| Resolved | An informational message to every team that was notified. |
+| A more upstream incident opened later | An informational message asking the group root's team to confirm the suspected root cause. |
+
+Suppressed notifications are counted by reason, so muting is always visible.
+
+Every decision is stored in the `notifications` table with the team and the version of the
+teams file at that moment, so history stays accurate after the file changes. `GET /health`
+shows `notify.sent_by_level` and `notify.suppressed_by_reason`. Sent notifications are also
+logged and, if `ALERT_TRIAGE_NOTIFICATIONS` is set, appended to that file as JSON lines:
+
+```json
+{"at": "...", "incident": "INC-1", "level": "page", "teams": ["payments"], "kind": "opened", "message": "INC-1 orders-db ReplicationLagHigh P1 opened"}
+```
+
+The notifier reads the incident timeline in order and keeps its position in the database,
+in the same transaction as the notifications it records. After a crash it continues where it
+stopped: no change is notified twice and none is missed. `python -m alert_triage.generators
+report <scenario>` prints the notifications of each scenario.
+
+### Teams
+
+Notifications go to teams, not people. Who in a team gets woken up, rotations and swaps belong
+in an on-call tool such as PagerDuty. [`rules/teams.toml`](rules/teams.toml) (path from
+`ALERT_TRIAGE_TEAMS`) maps services to teams:
+
+```toml
+version = 1
+fallback_team = "sre"
+
+[teams]
+payments = ["checkout-api", "orders-db", "payments"]
+edge = ["gateway"]
+sre = []
+```
+
+A service that belongs to no team notifies `fallback_team`, so no notification is dropped. A
+service may belong to only one team. Like the other rule files, the file has a version,
+reloads with `POST /rules/teams/reload` and is listed in `GET /health`.
+
 ## SLO burn rates
 
 Burn rates are computed upstream, next to the metrics, and arrive as alerts. This service

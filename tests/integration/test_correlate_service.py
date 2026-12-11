@@ -146,3 +146,19 @@ def test_background_loop_starts_and_stops_with_the_app(db_path, clock):
     with TestClient(app) as c:
         assert c.get("/health").status_code == 200
     # 退出 with 时 lifespan 取消后台任务；能干净退出即说明取消被正确处理
+
+
+def test_health_shows_notifications_by_level_and_suppressed_by_reason(client, item):
+    assert health(client)["notify"] == {"sent_by_level": {}, "suppressed_by_reason": {}}
+    client.post(URL, json=item)  # payment-db P2：没有归属的服务 -> 兜底团队，page
+    step(client)
+    assert health(client)["notify"] == {"sent_by_level": {"page": 1}, "suppressed_by_reason": {}}
+
+
+def test_notifications_are_written_to_the_output_file(db_path, clock, item, tmp_path):
+    output = tmp_path / "notifications.jsonl"
+    with make_client(db_path, clock, notifications_path=str(output)) as c:
+        c.post(URL, json=item)
+        step(c)
+    [line] = [json.loads(x) for x in output.read_text(encoding="utf-8").splitlines()]
+    assert (line["level"], line["teams"], line["kind"]) == ("page", ["sre"], "opened")

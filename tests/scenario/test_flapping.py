@@ -58,6 +58,13 @@ def test_flapping_alert_stays_one_incident_marked_and_reminded_once(harness):
     assert FLAP_WINDOW <= first("flapping_cleared") - firings[-2].at < FLAP_WINDOW + SETTLE_EVERY
     assert incident["flapping"] == 0
 
+    # 通知：开事件一次（P3 -> ticket）、标记 flapping 一次、持续抖动提醒一次、关闭收尾一次；
+    # 其余 17 次静默期内的复发全部抑制，计数可见
+    assert [(kind, level) for _, kind, level, _ in harness.sent()] == [
+        ("opened", "ticket"), ("flapping_marked", "info"), ("flapping_persisting", "ticket"),
+        ("resolved", "info")]
+    assert harness.health()["notify"]["suppressed_by_reason"] == {"flap_in_quiet_period": len(firings) - 1}
+
     # 守恒：每一轮的 firing 和 resolved 都归入了事件，没有重复、没有待定
     assert harness.health()["conservation"] == {
         "received": 36, "rejected": 0, "duplicate": 0, "suppressed": 0,
