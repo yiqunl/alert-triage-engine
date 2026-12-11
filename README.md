@@ -550,6 +550,12 @@ the real ingest endpoints, so alerts go through the whole pipeline exactly as wi
 `flapping` is not offered live because it takes 90 minutes; use `report flapping`. The page
 loads nothing from the internet.
 
+All scenarios run against one system (`orders-db`, `checkout-api`, `gateway`...), so running
+them one after another reuses earlier incidents: an alert that matches an open incident joins
+it, and one that matches an incident resolved within the reopen window (30 minutes by default)
+reopens it. That is the engine working as designed. To show each scenario from scratch, reset
+the demo data between runs; the page says so, and reminds you when incidents are already there.
+
 **Starting over.** With `ALERT_TRIAGE_DEMO_RESET=1` (set in `docker-compose.yml`), the page
 shows a "Reset demo data" button. After a confirmation it stops any scenario still sending,
 then calls `POST /demo/reset` (body `{"actor": "..."}`), which deletes all alerts, incidents,
