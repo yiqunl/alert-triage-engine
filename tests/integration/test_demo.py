@@ -50,7 +50,7 @@ def test_page_uses_the_api_for_every_manual_operation(client):
 
 def test_live_scenarios_exclude_flapping(client):
     names = [s["name"] for s in client.get("/demo/scenarios").json()["scenarios"]]
-    assert names == ["storm", "cascade", "cascade-reversed", "slow-burn"]
+    assert names == ["storm", "cascade", "cascade-reversed", "cascade-storm", "slow-burn"]
     storm = client.get("/demo/scenarios").json()["scenarios"][0]
     assert storm["requests"] == len(SCENARIOS["storm"]().steps)
 

@@ -521,6 +521,7 @@ checks the conservation equation in the middle of the scenario and at the end.
 | `flapping` | One disk-latency alert fires every 5 minutes and recovers after 1 minute, for 90 minutes | One incident that is never closed or reopened while flapping. It is marked flapping on the third firing, gets exactly one "still flapping" reminder 60 minutes later, closes 5 minutes after the last recovery, and the mark clears one window later. |
 | `cascade` | `orders-db` fails, then `checkout-api` and two `gateway` nodes follow within a minute, through the generic format; all recover after 15 minutes | One group rooted at `orders-db`, with both dependents linked directly under it. The root closes only after its children. |
 | `cascade-reversed` | The same failure, but `gateway` reports first and `orders-db` last | No re-rooting: three separate incidents. The earlier downstream incidents note a suspected upstream root, and `orders-db` notes which incidents it may be the root of. |
+| `cascade-storm` | The hardest case. The `orders-db` cluster (3 nodes) fails first, but its alert needs 3 minutes to fire, so it arrives last. Before it, 40 `gateway` nodes and 300 `checkout-api` pods storm through Alertmanager with redeliveries, the checkout SLO fast-burn alert pages, and an unrelated `inventory-sync` job fails. All recover bottom-up after 15 minutes | About 870 deliveries become 5 incidents (180 duplicates). No re-rooting: when `orders-db` opens, the three earlier incidents on the chain note it as the suspected root, and its RCA shows the earliest `startsAt`. Each of the four on the chain pages once; `inventory-sync` gets a ticket and is not linked to anything. A visible limitation: the burn alert carries `service=checkout-api`, so gateway is also asked whether it is the root; the engine judges by service, not by whether an alert is a symptom. |
 | `slow-burn` | Upstream burn-rate alerts for one SLO: the 6h window fires a ticket, 40 minutes later the 1h window fires a page, then both recover | One incident, opened at P3 and escalated to P1 when the page arrives. It closes 5 minutes after both windows recover. |
 | `slow-burn-cascade` | The same, but `orders-db` failed 2 minutes earlier | The burn-rate incident is a user-facing symptom and is linked under the `orders-db` root cause. |
 
@@ -528,7 +529,7 @@ checks the conservation equation in the middle of the scenario and at the end.
 
 Open http://localhost:8000/demo in a browser while the service runs. From there you can:
 
-- run `storm`, `cascade`, `cascade-reversed` or `slow-burn` at a chosen speed (default 20x); each
+- run `storm`, `cascade`, `cascade-reversed`, `cascade-storm` or `slow-burn` at a chosen speed (default 20x); each
   scenario says what it tests and what to look for on the page;
 - send a single alert through a small form (generic format, source `demo-form`);
 - watch the incidents (children indented under their root), the conservation equation, the

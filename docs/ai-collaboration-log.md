@@ -307,6 +307,13 @@
 - **结果**：`POST /incidents/{id}/comment` 和页面的 "Add comment" 按钮。AI 提出单独评论不加锁
   （否则一句留言就会停掉自动恢复），Colin 采纳。
 
+### 33. 全链路风暴场景（2026-12-11）
+
+- **建议**：Colin 要一个模拟最复杂情况的场景：底层数据集群出问题，然后全链路风暴，放在 cascade-reversed 后面。
+- **结果**：`cascade-storm`（风暴 + 级联 + 根因后到 + 燃烧率 + 无关干扰）。AI 方案里的干扰项 search-api 其实在
+  gateway 的依赖图上，写代码前发现，换成图外的 inventory-sync。跑出来发现燃烧率症状也会被提示为 gateway 的疑似根因，
+  如实写进断言和 README，没有为了场景好看去改规则。
+
 ## AI 的错误
 
 ### 1. CI 使用了已弃用的 action 版本（2026-12-09）

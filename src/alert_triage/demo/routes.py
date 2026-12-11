@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 # flapping 要 90 分钟，不做实时演示，用 report 展示（Colin 的决定）；
 # slow-burn-cascade 和 cascade 演示的是同一件事，列表保持短
-LIVE = ("storm", "cascade", "cascade-reversed", "slow-burn")
+LIVE = ("storm", "cascade", "cascade-reversed", "cascade-storm", "slow-burn")
 
 # 给评审看的：每个场景测的是什么（对应哪条设计规则）、在页面上看哪里。
 # 放在 demo 里而不是生成器里：说的是页面上的东西（Group 列、通知流、守恒面板……）。
@@ -46,6 +46,16 @@ PURPOSES = {
         "look_for": "Three separate incidents, each paging once (the cost of not re-rooting). The downstream "
                     "timelines note a suspected upstream root and their teams are asked to confirm. Open one, "
                     "pick orders-db under \"Confirm a root cause\" and link it.",
+    },
+    "cascade-storm": {
+        "purpose": "The hardest case, everything at once: storms on two layers, a cascade whose root cause "
+                   "alerts last, an SLO burn symptom and an unrelated failure. Noise reduction, no re-rooting "
+                   "and conservation have to hold together.",
+        "look_for": "About 870 deliveries become 5 incidents and Conservation stays balanced. When orders-db "
+                    "opens last, the gateway, checkout-api and burn incidents note it as the suspected root; "
+                    "inventory-sync is left alone. Link the three under orders-db to finish the story. Each "
+                    "of the four on the chain pages once, and gateway is also asked about checkout-api and the "
+                    "burn alert, because the engine judges by service.",
     },
     "slow-burn": {
         "purpose": "SLO burn-rate alerts computed upstream: the 6h slow-burn ticket and the 1h fast-burn page "

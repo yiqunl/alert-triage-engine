@@ -29,6 +29,10 @@
   `root_first=True` 根因先到、`False` 最下游先到（变体名 `cascade-reversed`）。
   15 分钟后按同样的顺序恢复。没有随机成分。
 
+- `cascade-storm`（Colin 要求，最复杂的场景）：orders-db 数据集群 3 个节点 0:00 出问题、告警 3:00 才到；
+  在它之前 gateway 40 个节点、checkout-api 300 个 pod 经 Alertmanager 分批报警（30% 重发），1:00 燃烧率快燃 page，
+  1:30 不在依赖图里的 inventory-sync 碰巧失败（干扰项）；15 分钟后自底向上恢复。有随机成分（pod 名、出问题的秒数、重发），带种子。
+  干扰项起初打算用 search-api，但 gateway 依赖 search-api，它会被提示为疑似根因，所以换成图外的服务。
 - `slow-burn`：上游的 `ErrorBudgetBurn` 告警，6h ticket 先到、40 分钟后 1h page、再先后恢复；
   `slow-burn-cascade` 另有 orders-db 早 2 分钟出问题。没有随机成分。
 
@@ -69,3 +73,6 @@
   两个都恢复后静默满 5 分钟关闭；有根因时挂到 orders-db 下、根因等症状关闭后才关
 - cascade：根因先到 -> 一组、一层、根是 orders-db、父事件晚于子事件关闭；
   根因后到 -> 不换根、三个独立事件、下游记疑似根因、orders-db 记可能是谁的根因
+- cascade-storm：5 个事件、各层成员数（40、300、3）、没有事件被移动；orders-db 最后开、链上三个事件记疑似根因、
+  它记可能是谁的根因；燃烧率也被提示为 gateway 的疑似根因（局限，断言固定下来）；干扰项不提示也不被提示、
+  走 ticket 给 sre；链上四个各 page 一次；RCA 写出最早的 startsAt；中途和结束守恒；人工把三个挂到 orders-db 下；确定性
