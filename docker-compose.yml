@@ -17,6 +17,10 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+    environment:
+      # 打开演示页面的 "Reset demo data" 按钮（POST /demo/reset）。Compose 是演示部署；
+      # 所有接口都没有鉴权，生产环境绝不能打开
+      ALERT_TRIAGE_DEMO_RESET: "1"
     restart: unless-stopped
 
 volumes:

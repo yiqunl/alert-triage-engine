@@ -87,6 +87,12 @@ class CorrelationEngine:
             return None
         return self._clock.now() - next(iter(self._queue.values())).since
 
+    def forget(self) -> None:
+        """丢掉内存里的队列和待定指纹。只在演示的"清空数据"之后调用：库已经清空，
+        内存里的状态必须跟着清空，否则 drain 会去找已经不存在的告警。"""
+        self._queue.clear()
+        self._held.clear()
+
     def recover(self) -> int:
         """启动时调用：把库里所有待定告警的指纹重新入队，返回入队的指纹数。"""
         fingerprints = self._alerts.pending_fingerprints()

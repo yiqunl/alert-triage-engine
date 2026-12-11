@@ -43,7 +43,8 @@ docker compose run --rm alert-triage python -m alert_triage.generators report fl
 
 - The SQLite database and the notification file (`notifications.jsonl`) live in the named
   volume `alert-triage-data`, so incidents survive `docker compose restart` and
-  `docker compose down`. `docker compose down -v` deletes them. A host folder is not used on
+  `docker compose down`. `docker compose down -v` deletes them, and so does the demo page's
+  "Reset demo data" button, which Compose enables (`ALERT_TRIAGE_DEMO_RESET`). A host folder is not used on
   purpose: SQLite's WAL mode needs shared memory and file locks, which are unreliable through
   the file sharing Docker Desktop uses on Windows and macOS.
 - `./rules` is mounted read-only. Edit a rule file on the host and call
@@ -531,8 +532,20 @@ The page has no logic of its own. The service renders each scenario's schedule
 (`GET /demo/scenarios/{name}?speed=`, starting now) and the browser posts every request to
 the real ingest endpoints, so alerts go through the whole pipeline exactly as with `send`.
 `flapping` is not offered live because it takes 90 minutes; use `report flapping`. The page
-loads nothing from the internet. To start a demo from an empty database, run
-`docker compose down -v` and then `docker compose up -d`.
+loads nothing from the internet.
+
+**Starting over.** With `ALERT_TRIAGE_DEMO_RESET=1` (set in `docker-compose.yml`), the page
+shows a "Reset demo data" button. After a confirmation it stops any scenario still sending,
+then calls `POST /demo/reset` (body `{"actor": "..."}`), which deletes all alerts, incidents,
+timelines, notifications and ingest counters in one transaction and clears the in-memory
+correlation queue, ingest rate and error count. `/health` is back to zero and still balanced,
+and the next incident is `INC-1` again. Rule version history is kept, so a version number
+still always means the same rule content. The notification file is an append-only log and is
+not touched; the reset itself is logged. Without the variable (the default, for example when
+running uvicorn directly) the endpoint returns `404` and the button is hidden.
+
+> Never enable this outside a demo: like every other endpoint it has no authentication, so
+> anyone who can reach the service could delete everything.
 
 `GET /notifications?limit=` lists the most recent notification decisions (sent and
 suppressed), newest first.

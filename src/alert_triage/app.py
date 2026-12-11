@@ -7,6 +7,8 @@
 - 依赖图文件取环境变量 ALERT_TRIAGE_DEPENDENCIES，默认 rules/dependencies.toml。
 - 团队归属文件取环境变量 ALERT_TRIAGE_TEAMS，默认 rules/teams.toml。
 - 通知输出文件（JSONL）取环境变量 ALERT_TRIAGE_NOTIFICATIONS；不设就只记表和日志。
+- 演示页面的"清空数据"取环境变量 ALERT_TRIAGE_DEMO_RESET（1 / true / yes 打开），默认关闭；
+  docker-compose.yml 里打开（Compose 是演示部署）。生产环境绝不能打开：所有接口都没有鉴权。
 
 关联在后台循环里进行（correlate/runner.py），和接入在同一个事件循环线程、共用同一个连接。
 correlate_interval 是队列空闲时的轮询间隔（秒）；测试传 None 关掉后台循环，直接调用
@@ -35,6 +37,7 @@ from alert_triage.ingest.routes import build_router as build_ingest_router
 from alert_triage.rule_routes import router as rule_router
 from alert_triage.rulebase import summarize
 from alert_triage.storage.alerts import CONSERVATION_PARTS, AlertRepository
+from alert_triage.storage.demo import DemoDataRepository
 from alert_triage.storage.incidents import IncidentRepository
 from alert_triage.storage.notifications import NotificationRepository
 from alert_triage.storage.rules import RuleHistoryRepository
@@ -50,6 +53,7 @@ def create_app(
     teams_path: str | None = None,
     notifications_path: str | None = None,
     correlate_interval: float | None = 0.2,
+    demo_reset: bool | None = None,
 ) -> FastAPI:
     db_path = db_path or os.environ.get("ALERT_TRIAGE_DB", "alert_triage.db")
     rules_path = rules_path or os.environ.get("ALERT_TRIAGE_RULES", "rules/fingerprint.toml")
@@ -61,6 +65,8 @@ def create_app(
     )
     teams_path = teams_path or os.environ.get("ALERT_TRIAGE_TEAMS", "rules/teams.toml")
     notifications_path = notifications_path or os.environ.get("ALERT_TRIAGE_NOTIFICATIONS")
+    if demo_reset is None:
+        demo_reset = os.environ.get("ALERT_TRIAGE_DEMO_RESET", "").strip().lower() in ("1", "true", "yes")
     clock = clock or SystemClock()
     # 规则在这里加载而不是在 lifespan 里：文件不合法（含版本号违规）时立刻失败，
     # 服务不会带着坏规则启动。对照版本历史要读库，这里单独开一个连接，用完就关。
@@ -81,6 +87,7 @@ def create_app(
         conn = connect(db_path)
         app.state.repo = AlertRepository(conn)
         app.state.rule_history = RuleHistoryRepository(conn)
+        app.state.demo_data = DemoDataRepository(conn)  # 演示的"清空数据"，开关关着时不会被调用
         engine = CorrelationEngine(conn, rulebooks, clock)
         engine.recover()  # 上次没处理完的告警（崩溃、停机）重新入队
         app.state.engine = engine
@@ -103,6 +110,7 @@ def create_app(
     app = FastAPI(title="AlertTriage", lifespan=lifespan)
     app.state.rulebooks = rulebooks
     app.state.clock = clock
+    app.state.demo_reset = demo_reset
     app.state.ingest_rate = IngestRate(clock)
     app.include_router(build_ingest_router(clock))
     app.include_router(rule_router)

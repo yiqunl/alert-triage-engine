@@ -4,15 +4,19 @@
 POST 到真实的接入接口：告警照常走完整链路，页面里没有业务逻辑。
 """
 
+import logging
 from importlib.resources import files
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
 
 from alert_triage.generators.catalog import SCENARIOS
 from alert_triage.generators.files import scaled
 from alert_triage.generators.scenario import render_body
+from alert_triage.ingest.rate import IngestRate
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 # flapping 要 90 分钟，不做实时演示，用 report 展示（Colin 的决定）；
 # slow-burn-cascade 和 cascade 演示的是同一件事，列表保持短
@@ -25,14 +29,38 @@ async def page():
     return HTMLResponse(files("alert_triage.demo").joinpath("static/index.html").read_text(encoding="utf-8"))
 
 
+class ResetAction(BaseModel):
+    actor: str = Field(min_length=1, max_length=100)
+
+
 @router.get("/demo/scenarios")
-async def scenarios():
+async def scenarios(request: Request):
     result = []
     for name in LIVE:
         scenario = SCENARIOS[name]()
         result.append({"name": name, "description": scenario.description, "requests": len(scenario.steps),
                        "duration_seconds": scenario.steps[-1].at.total_seconds()})
-    return {"scenarios": result}
+    # 页面据此决定是否显示"清空数据"按钮
+    return {"scenarios": result, "reset_enabled": request.app.state.demo_reset}
+
+
+@router.post("/demo/reset")
+async def reset(request: Request, body: ResetAction):
+    """清空演示数据，从空库重新开始。只有 ALERT_TRIAGE_DEMO_RESET 打开时才存在（否则 404）。
+
+    库：一个事务清空告警、事件、时间线、通知和接入计数，规则版本历史保留（storage/demo.py）。
+    内存：关联队列、待定指纹、接入速率、错误计数一起清零，/health 归零且守恒仍然成立。
+    和关联循环在同一个线程、同步执行，不会清到一半又有告警被处理。
+    """
+    state = request.app.state
+    if not state.demo_reset:
+        raise HTTPException(status_code=404, detail="Not Found")
+    deleted = state.demo_data.reset()
+    state.engine.forget()
+    state.runner.errors = 0
+    state.ingest_rate = IngestRate(state.clock)
+    log.warning("demo data reset by %s: %s", body.actor, deleted)
+    return {"reset_by": body.actor, "deleted": deleted}
 
 
 @router.get("/demo/scenarios/{name}")
