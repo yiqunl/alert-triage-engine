@@ -1,0 +1,32 @@
+# 锁定的依赖版本：全部依赖（含间接依赖）都钉在测试通过的版本上。
+# pyproject.toml 只声明直接依赖和最低版本；安装时用 -c 加上这份约束，
+# 评审在另一台机器上构建时装到的版本和 CI、本地测试过的完全一样。
+# 用法：pip install -c constraints.txt -e ".[dev]"
+# 升级：在干净的 venv 里不带 -c 安装、跑全部测试，通过后用 pip freeze 更新这里。
+
+# 运行依赖（fastapi、uvicorn 及其间接依赖）
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.166.0
+h11==0.16.0
+opentelemetry-api==1.46.1
+pydantic==2.14.4
+pydantic_core==2.50.5
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.56.0
+
+# 开发依赖（pytest、httpx 及其间接依赖）
+certifi==2026.11.20
+colorama==0.4.6 ; sys_platform == "win32"
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.21
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0

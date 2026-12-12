@@ -11,10 +11,11 @@ RUN useradd --create-home --uid 1000 app && mkdir /data && chown app:app /data
 WORKDIR /app
 
 # 先装依赖再复制测试和规则：只改测试或规则时，依赖这一层可以复用缓存
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md constraints.txt ./
 COPY src ./src
-# 带开发依赖：容器里可以直接跑 pytest 和 generators report（report 需要 httpx）
-RUN pip install ".[dev]"
+# 带开发依赖：容器里可以直接跑 pytest 和 generators report（report 需要 httpx）。
+# 版本按 constraints.txt 锁定，和 CI、本地测试过的一致
+RUN pip install -c constraints.txt ".[dev]"
 
 COPY --chown=app:app rules ./rules
 COPY --chown=app:app tests ./tests

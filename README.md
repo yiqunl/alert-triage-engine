@@ -59,8 +59,12 @@ docker compose run --rm alert-triage python -m alert_triage.generators report fl
 ```bash
 python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -c constraints.txt -e ".[dev]"
 ```
+
+`constraints.txt` pins every dependency, including indirect ones, to the versions the
+tests pass with. Docker and CI install with the same file, so every machine gets the same
+versions. `pyproject.toml` lists only the direct dependencies and their minimum versions.
 
 ## Running tests
 
@@ -584,7 +588,7 @@ python -m alert_triage.generators export storm -o storm.jsonl
 
 - `report` replays a scenario in-process with a fake clock and prints each incident's
   timeline and the conservation equation. It needs the dev dependencies
-  (`pip install -e ".[dev]"`). `--full` shows every timeline entry.
+  (`pip install -c constraints.txt -e ".[dev]"`). `--full` shows every timeline entry.
 - `send` posts a scenario to a running service in real time. `--speed 20` compresses the
   scenario 20 times. The service's own windows are not compressed: incidents still close 5
   minutes after recovery. A 90-minute flapping scenario is therefore shown with `report`, not
