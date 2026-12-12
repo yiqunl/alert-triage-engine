@@ -230,7 +230,7 @@ design-journal 里记了一条"这个模块最大的取舍是什么"。四项缺
 ## 常用命令
 
 ```
-pip install -e ".[dev]"     # 安装
+pip install -c constraints.txt -e ".[dev]"   # 安装（版本按 constraints.txt 锁定）
 pytest                      # 全部测试
 pytest tests/unit           # 快速单元测试
 docker compose up --build -d  # 启动服务（数据在命名卷 alert-triage-data）

@@ -1,7 +1,7 @@
 """场景报告：在进程内回放一个场景（临时库、假时钟），把结果整理成一段可读的文字。
 
 用于展示跑不了实时的场景（flapping 要 90 分钟），也方便复现：同一个场景每次报告都一样。
-需要开发依赖里的 httpx（FastAPI 的 TestClient 依赖它）：pip install -e ".[dev]"。
+需要开发依赖里的 httpx（FastAPI 的 TestClient 依赖它）：pip install -c constraints.txt -e ".[dev]"。
 """
 
 import tempfile
@@ -34,7 +34,7 @@ def replay(scenario: Scenario, db_path: str) -> None:
         from fastapi.testclient import TestClient
     except RuntimeError as error:  # starlette 在没装 httpx 时抛 RuntimeError
         raise MissingDevDependency(
-            'report needs the dev dependencies: pip install -e ".[dev]"') from error
+            'report needs the dev dependencies: pip install -c constraints.txt -e ".[dev]"') from error
     clock = FakeClock(START)
     with TestClient(create_app(db_path=db_path, clock=clock, correlate_interval=None)) as client:
         Replayer(
