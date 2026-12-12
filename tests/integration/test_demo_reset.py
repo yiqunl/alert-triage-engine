@@ -131,5 +131,9 @@ def test_page_has_a_reset_button_that_stops_sending_first(client):
 
 
 def test_compose_enables_it():
-    compose = (Path(__file__).parent.parent.parent / "docker-compose.yml").read_text(encoding="utf-8")
-    assert 'ALERT_TRIAGE_DEMO_RESET: "1"' in compose
+    # 读的是仓库里的 docker-compose.yml。镜像里没有这个文件（只复制了运行和测试需要的），
+    # 在容器里跑测试时跳过；本地和 CI 从仓库根目录跑，照常检查。
+    path = Path(__file__).parent.parent.parent / "docker-compose.yml"
+    if not path.exists():
+        pytest.skip("docker-compose.yml is not in the image; checked from the repository checkout")
+    assert 'ALERT_TRIAGE_DEMO_RESET: "1"' in path.read_text(encoding="utf-8")
