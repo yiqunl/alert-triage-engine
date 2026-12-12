@@ -1,5 +1,24 @@
 # AI 协作记录
 
+> **Summary (English).** The rest of this log is in Chinese, the working language during
+> development. It records two kinds of entries, each with the date, the context, what changed
+> and where it landed (a commit or a rule):
+>
+> - **Colin's suggestions (34)**: input from me that changed the AI's plan or the project rules.
+>   Examples: deduplication identity computed by the server from the labels rather than trusted
+>   from the sender (7); suppression split into an aggregation threshold and flapping
+>   detection (10); acked incidents are never closed automatically, so a person closes them
+>   and writes the RCA (12); rule versions are immutable once used (14); the service receives
+>   alerts only, and burn rates are computed upstream (25); notifications go to teams, not
+>   individuals (28).
+> - **AI errors (11)**: mistakes in AI-generated code, configuration or design, with how each was
+>   found and fixed. Examples: deprecated CI action versions from the model's memory (1);
+>   treating alerts like stream events with a "late" cut-off, although an alert is a state that
+>   stays true (4); an SQLite connection created on the wrong thread (5); rule files with a BOM
+>   failing to load (6); a design that promised "one transaction" the code could not deliver (7);
+>   a query that became quadratic under a single-fingerprint storm, found by a scaled
+>   benchmark (8); a test that failed only inside the Docker image (11).
+
 记录开发过程中两类事情，作为"人如何主导、如何验证 AI"的证据：
 
 - **Colin 的建议**：Colin 提出、改变了 AI 方案或项目规则的意见
