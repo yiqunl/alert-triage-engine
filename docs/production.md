@@ -1,5 +1,24 @@
 # 生产化路径与已知局限
 
+> **Summary (English).** The rest of this document is in Chinese. The service is deliberately a
+> single process on SQLite; this document covers what a production deployment would change,
+> without implementing it.
+>
+> 1. **Dead man's switch.** The engine cannot report its own death. An always-firing
+>    `Watchdog` alert travels the whole pipeline and is routed to an external check-in
+>    service, which pages through a separate channel when check-ins stop. `/health` is a
+>    supplement, not a replacement. The check-in route is not implemented.
+> 2. **Scaling path.** Ingest is stateless and scales horizontally, since idempotency is a
+>    database constraint. Correlation is sharded by fingerprint, so each fingerprint has one
+>    processor, and cascade linking becomes a separate serialized step. Storage moves to
+>    Postgres with daily partitions of the `alerts` table and connection pools.
+> 3. **Three red lines** when changing storage or adding replicas: idempotency stays a database
+>    constraint (never check-then-insert); one processor per fingerprint at a time; every state
+>    change commits in the same transaction as its record.
+> 4. **Known limitations**, including: no authentication; notifications written to a log and a
+>    file only, at most once; a symptom alert (an SLO burn) can be suggested as an upstream
+>    root; no retention period.
+
 这个项目有意做成单进程 + SQLite（根目录第 11 条）：零配置、可复现、场景测试毫秒级跑完。
 本文写清楚三件"只写文档、不实现"的事：Dead man's switch、生产化扩缩路径、换 Postgres 时
 不能破的红线；最后列出现在的已知局限。燃烧率的计算在 [slo-burn-rate.md](slo-burn-rate.md)。
@@ -77,7 +96,7 @@
 ### 2.4 换数据库的三条红线
 
 换存储、加副本时，下面三条一旦破了，"不丢告警、不重复开事件"就不成立了。
-（根目录 CLAUDE.md 只说要写"三条红线"，没有列出内容；下面三条由 AI 整理，待 Colin 复核。）
+（根目录 CLAUDE.md 只说要写"三条红线"，没有列出内容；下面三条由 AI 整理，Colin 复核确认（2026-12-11）。）
 
 1. **幂等必须是数据库约束，不能变成"先查再插"。** UNIQUE `(source, label_hash, starts_at, status)`
    + `ON CONFLICT` 更新 `delivery_count`。多个接入副本并发时，"先查有没有、没有再插"一定会有

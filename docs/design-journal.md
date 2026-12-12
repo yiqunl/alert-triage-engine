@@ -1,5 +1,28 @@
 # 设计日志
 
+> **Summary (English).** The rest of this journal is in Chinese; it is my working notes. Each
+> entry records one module's or decision's main trade-off: what was chosen, why, and the cost.
+> The main threads:
+>
+> - **Two hashes, two questions.** `label_hash` (all labels, fixed) answers "is this the same
+>   delivery?" for idempotency; the fingerprint (labels chosen by rule files) answers "is this
+>   the same problem?" for grouping.
+> - **Alerts are state, not events.** "Active now" is judged by receive time; there is no late
+>   cut-off; stale out-of-order firings do not open incidents.
+> - **Storms and backpressure.** Per-request batch commits, one queue counter per fingerprint,
+>   a queue rebuilt from the database after a crash, and measured throughput
+>   (`scripts/bench_*.py`).
+> - **Noise controls never hide a real failure.** The aggregation threshold has no counting
+>   window; flapping detection uses hysteresis; recovery is confirmed after a quiet period. All
+>   of them suppress notifications only, never the alerts.
+> - **Cascade correlation.** A static dependency graph as a rule file; a child is linked to its
+>   upstream parent; no re-rooting when the root cause arrives last, and a person confirms the
+>   suggested root instead.
+> - **People over automation.** Ack sets a lock and the incident waits for a person to close
+>   it; split, link, unlink and comment are manual operations.
+> - **Delivery.** The demo page has no business logic; Docker Compose uses a named volume;
+>   dependencies are pinned in `constraints.txt`.
+
 每个模块完成时记一条：这个模块最大的取舍是什么、为什么这样选、代价是什么。
 （工作笔记，开发阶段用中文。）
 
@@ -282,7 +305,7 @@ storage 层新增 `transaction()`：最外层负责 BEGIN / COMMIT / 出错回�
 
 - **最大的取舍：红线只写三条最硬的。** 换 Postgres、加副本时能出错的地方很多，但只有三条一破就直接违反
   "不丢告警、不重复开事件"：幂等必须是数据库约束、一个指纹一个处理者、状态变化和记录同一事务。
-  其余（连接池、分区、增量计数）是性能和运维问题，写在扩缩路径里。三条的具体内容由 AI 整理，待 Colin 复核。
+  其余（连接池、分区、增量计数）是性能和运维问题，写在扩缩路径里。三条的具体内容由 AI 整理，Colin 复核确认（2026-12-11）。
 - Dead man's switch 写成"心跳告警走完整条链路、到外部签到"，不只是探测 `/health`：
   进程活着但关联卡住、通知发不出去时，`/health` 仍然能回答。
 - 通知"最多一次"是这次写局限时才看清的：记录在事务里提交，写日志和文件在提交之后，
